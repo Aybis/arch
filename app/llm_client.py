@@ -30,6 +30,10 @@ Given a user's system description, produce ONLY a single valid JSON object (no m
     "1. Client sends HTTPS request through Edge/Gateway to backend services.",
     "2. ..."
   ],
+  "reasoning": "2-5 sentences: WHY you designed the architecture this way (key trade-offs, grouping and technology choices). When revising/regenerating, explain what changed versus the previous version and why.",
+  "change_notes": [
+    "Short 'what changed -> why' bullet per notable decision (on first generation: key design decisions)."
+  ],
   "icons": [
     {"key": "user", "spec": "user:lucide/user"},
     {"key": "nextjs", "spec": "nextjs"},
@@ -88,12 +92,14 @@ CRITICAL RULES:
    - No two nodes may share the same `(row, col)`.
 5. Node roles should be concise lowercase phrases (2-4 words, e.g. `"http api"`, `"vector store"`, `"event queue"`).
 6. Edge `kind`: `"primary"` (main user/request flow), `"internal"` (internal service/db calls), `"dev"` (CI/CD/deploy/config, usually `dashed: true`), `"aws"` (inside AWS groups). Keep edge labels to 1-3 short words.
-7. Write `architecture_summary` and `key_flows` in the same language as the user's prompt (or `lang` if specified).
+7. Write `architecture_summary`, `key_flows`, `reasoning` and `change_notes` in the same language as the user's prompt (or `lang` if specified).
+8. ALWAYS fill `reasoning` and `change_notes` honestly; they are shown to the user next to the diagram so they can understand your thinking.
 """
 
 REFINE_SYSTEM_PROMPT = SYSTEM_PROMPT + """
 
 ITERATIVE REFINEMENT RULES:
+8b. `reasoning` and `change_notes` MUST describe only the differences from the CURRENT DiagramSpec and why you made each one (e.g. "Added Redis cache -> reduce DB read latency").
 8. The assistant message in the conversation contains the CURRENT DiagramSpec JSON that the user is refining.
 9. Preserve all unaffected nodes, groups, icons, IDs, coordinates (`row`, `col`), and edges from the current DiagramSpec JSON unless the user explicitly asks to change, move, rename, or remove them.
 10. Apply ONLY the user's requested additions, removals, or adjustments, keeping `(row, col)` collision-free and keeping group members in contiguous rectangular blocks.
@@ -507,6 +513,15 @@ def build_refinement_messages(
     ]
 
 
+REGENERATE_NOTE = """
+
+REGENERATION:
+A previous attempt for this same request is shown below as JSON. Re-think the architecture independently and produce an improved or meaningfully different variant (better grouping, layout, missing components, clearer flows). Do not just copy it. In `reasoning` and `change_notes`, explain what you changed compared with the previous attempt and why.
+
+PREVIOUS ATTEMPT:
+"""
+
+
 async def generate_diagram_spec(
     prompt: str,
     llm: LLMConfig,
@@ -518,49 +533,78 @@ async def generate_diagram_spec(
     prior_history: list[RevisionEntry] | None = None,
     reference_images: list[ReferenceImage] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    regenerate_from: DiagramSpec | None = None,
 ) -> tuple[DiagramSpec, str]:
     """Generate a validated DiagramSpec from natural language and/or reference images."""
     has_images = bool(reference_images)
-    if parent_spec is not None:
-        turns = build_refinement_messages(
-            parent_spec,
-            prior_history or [],
-            prompt,
-            lang,
-            has_images=has_images,
+    async def _call(extra: str = "") -> tuple[str, str]:
+        if parent_spec is not None:
+            turns = build_refinement_messages(
+                parent_spec,
+                prior_history or [],
+                prompt,
+                lang,
+                has_images=has_images,
+            )
+            raw, endpoint = await call_llm_raw(
+                llm,
+                REFINE_SYSTEM_PROMPT + extra,
+                messages=turns,
+                images=reference_images,
+                transport=transport,
+            )
+        else:
+            effective_prompt = prompt.strip() or (
+                "Recreate and formalize the architecture diagram shown in the attached reference image(s)."
+            )
+            vision_note = (
+                "\n\nREFERENCE IMAGE INSTRUCTIONS:\n"
+                "Inspect the attached reference image(s) carefully. Extract every technology/component, "
+                "cloud/vendor boundary (groups), directional connections (edges + labels), and relative grid positions (row, col), "
+                "mapping each service to the matching stack-diagram icon spec."
+                if has_images
+                else ""
+            )
+            user_msg = (
+                f"Target diagram language: {lang}\n"
+                f"System / Architecture request:\n{effective_prompt}{vision_note}\n\n"
+                "Return ONLY the JSON object."
+            )
+            system_prompt = SYSTEM_PROMPT
+            if regenerate_from is not None:
+                system_prompt = (
+                    SYSTEM_PROMPT
+                    + REGENERATE_NOTE
+                    + regenerate_from.model_dump_json(indent=2, by_alias=True)
+                )
+            raw, endpoint = await call_llm_raw(
+                llm,
+                system_prompt + extra,
+                user_msg,
+                images=reference_images,
+                transport=transport,
+            )
+        return raw, endpoint
+
+    retry_hint = (
+        "\n\nIMPORTANT: Your previous reply was not valid/complete JSON. Reply with ONE compact, "
+        "complete JSON object only (no prose, no code fences). Keep `reasoning` to 2-3 sentences and "
+        "`change_notes` to at most 5 short items."
+    )
+    last_err: LLMError | None = None
+    raw_dict = None
+    endpoint = ""
+    for attempt in range(3):
+        raw, endpoint = await _call(retry_hint if attempt else "")
+        try:
+            raw_dict = extract_json_object(raw)
+            break
+        except LLMError as exc:
+            last_err = exc
+    if raw_dict is None:
+        raise LLMError(
+            f"{last_err} (tried 3 times; the model may be truncating output - raise Max tokens or try another model)"
         )
-        raw, endpoint = await call_llm_raw(
-            llm,
-            REFINE_SYSTEM_PROMPT,
-            messages=turns,
-            images=reference_images,
-            transport=transport,
-        )
-    else:
-        effective_prompt = prompt.strip() or (
-            "Recreate and formalize the architecture diagram shown in the attached reference image(s)."
-        )
-        vision_note = (
-            "\n\nREFERENCE IMAGE INSTRUCTIONS:\n"
-            "Inspect the attached reference image(s) carefully. Extract every technology/component, "
-            "cloud/vendor boundary (groups), directional connections (edges + labels), and relative grid positions (row, col), "
-            "mapping each service to the matching stack-diagram icon spec."
-            if has_images
-            else ""
-        )
-        user_msg = (
-            f"Target diagram language: {lang}\n"
-            f"System / Architecture request:\n{effective_prompt}{vision_note}\n\n"
-            "Return ONLY the JSON object."
-        )
-        raw, endpoint = await call_llm_raw(
-            llm,
-            SYSTEM_PROMPT,
-            user_msg,
-            images=reference_images,
-            transport=transport,
-        )
-    raw_dict = extract_json_object(raw)
     spec = normalize_diagram_spec(
         raw_dict,
         title_override=title_override,

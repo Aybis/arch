@@ -529,6 +529,87 @@ function renderDiffSummaryCard(rec) {
   renderDiffBadges($("diffBadgesList"), diff);
 }
 
+function buildExplainNode(side) {
+  const wrap = document.createDocumentFragment();
+  const addSection = (label, node) => {
+    const h = document.createElement("div");
+    h.className = "explain-label";
+    h.textContent = label;
+    wrap.append(h, node);
+  };
+  const para = (text) => {
+    const p = document.createElement("p");
+    p.className = "explain-text";
+    p.textContent = text;
+    return p;
+  };
+  const list = (items, cls = "") => {
+    const ul = document.createElement("ul");
+    ul.className = `explain-list ${cls}`;
+    for (const t of items) {
+      const li = document.createElement("li");
+      li.textContent = t;
+      ul.appendChild(li);
+    }
+    return ul;
+  };
+  const stats = side.stats || {};
+  const statLine = document.createElement("div");
+  statLine.className = "explain-stats";
+  statLine.textContent = `${stats.nodes ?? 0} nodes · ${stats.groups ?? 0} groups · ${stats.edges ?? 0} edges`;
+  wrap.appendChild(statLine);
+  if (side.architecture_summary) addSection("Architecture explanation", para(side.architecture_summary));
+  if (side.key_flows && side.key_flows.length) addSection("Key flows", list(side.key_flows));
+  if (side.reasoning) addSection("AI reasoning", para(side.reasoning));
+  if (side.change_notes && side.change_notes.length) addSection("Decisions / changes", list(side.change_notes));
+  if (!side.architecture_summary && !side.reasoning) {
+    const n = document.createElement("div");
+    n.className = "empty-note";
+    n.textContent = "No explanation stored for this version (generated before reasoning was added).";
+    wrap.appendChild(n);
+  }
+  return wrap;
+}
+
+function renderReasoningCard(rec) {
+  const card = $("reasoningCard");
+  const spec = rec.spec || {};
+  const notes = spec.change_notes || [];
+  if (!spec.reasoning && notes.length === 0) {
+    card.classList.add("hidden");
+    card.innerHTML = "";
+    return;
+  }
+  card.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "reasoning-head";
+  const pill = document.createElement("span");
+  pill.className = "pill pill-ink";
+  pill.textContent = `v${rec.version || 1}`;
+  const t = document.createElement("span");
+  t.className = "diff-headline";
+  t.textContent = rec.parent_id ? "Why the AI changed this version" : "Why the AI designed it this way";
+  head.append(pill, t);
+  card.appendChild(head);
+  if (spec.reasoning) {
+    const p = document.createElement("p");
+    p.className = "explain-text";
+    p.textContent = spec.reasoning;
+    card.appendChild(p);
+  }
+  if (notes.length) {
+    const ul = document.createElement("ul");
+    ul.className = "explain-list";
+    for (const n of notes) {
+      const li = document.createElement("li");
+      li.textContent = n;
+      ul.appendChild(li);
+    }
+    card.appendChild(ul);
+  }
+  card.classList.remove("hidden");
+}
+
 function activateOutputTab(tabName) {
   document.querySelectorAll(".tab").forEach((t) => {
     t.classList.toggle("active", t.dataset.tab === tabName);
@@ -545,7 +626,11 @@ async function loadComparison(baseId, targetId) {
     const res = await fetch(
       `/api/generations/compare?base=${encodeURIComponent(baseId)}&target=${encodeURIComponent(targetId)}`
     );
-    if (!res.ok) return;
+    if (!res.ok) {
+      detailEl.textContent = `Compare failed (HTTP ${res.status}). Restart the server and hard-refresh (Cmd+Shift+R).`;
+      detailEl.classList.remove("hidden");
+      return;
+    }
     const data = await res.json();
     const isDark = state.compareTheme === "dark";
     const ts = Date.now();
@@ -563,6 +648,9 @@ async function loadComparison(baseId, targetId) {
     const targetImgUrl = (isDark ? data.target.png_dark_url : data.target.png_light_url) + `?t=${ts}`;
     $("compareTargetImg").src = targetImgUrl;
     $("compareTargetLink").href = isDark ? data.target.png_dark_url : data.target.png_light_url;
+
+    $("compareBaseExplain").replaceChildren(buildExplainNode(data.base));
+    $("compareTargetExplain").replaceChildren(buildExplainNode(data.target));
 
     detailEl.innerHTML = "";
     const head = document.createElement("div");
@@ -583,6 +671,21 @@ async function loadComparison(baseId, targetId) {
     renderDiffBadges(badges, data.diff);
     detailEl.append(head);
     if (badges.childElementCount > 0) detailEl.append(badges);
+    if (data.target.reasoning || (data.target.change_notes || []).length) {
+      const why = document.createElement("div");
+      why.className = "compare-why";
+      const lbl = document.createElement("div");
+      lbl.className = "explain-label";
+      lbl.textContent = `Why v${data.target.version} differs from v${data.base.version} (AI reasoning)`;
+      why.appendChild(lbl);
+      if (data.target.reasoning) {
+        const p = document.createElement("p");
+        p.className = "explain-text";
+        p.textContent = data.target.reasoning;
+        why.appendChild(p);
+      }
+      detailEl.append(why);
+    }
     detailEl.classList.remove("hidden");
 
     if (
@@ -593,18 +696,31 @@ async function loadComparison(baseId, targetId) {
     ) {
       renderDiffSummaryCard({ ...state.currentRecord, diff_from_parent: data.diff });
     }
-  } catch {
-    // ignore compare load errors
+  } catch (err) {
+    detailEl.textContent = `Compare failed: ${err && err.message ? err.message : err}`;
+    detailEl.classList.remove("hidden");
   }
 }
 
-function populateCompareSelectors(rec, items) {
+async function populateCompareSelectors(rec, items) {
   const emptyNote = $("compareEmptyNote");
   const content = $("compareContent");
   const baseSel = $("compareBaseSelect");
   const targetSel = $("compareTargetSelect");
 
-  if (!items || items.length < 2) {
+  let others = [];
+  try {
+    const r = await fetch("/api/generations");
+    if (r.ok) {
+      const all = (await r.json()).items || [];
+      const ids = new Set((items || []).map((i) => i.id));
+      others = all.filter((g) => !ids.has(g.id));
+    }
+  } catch {
+    others = [];
+  }
+  const lineage = items || [];
+  if (lineage.length + others.length < 2) {
     emptyNote.classList.remove("hidden");
     content.classList.add("hidden");
     return;
@@ -612,21 +728,30 @@ function populateCompareSelectors(rec, items) {
   emptyNote.classList.add("hidden");
   content.classList.remove("hidden");
 
-  baseSel.innerHTML = "";
-  targetSel.innerHTML = "";
-  for (const item of items) {
-    const label = `v${item.version} — ${item.title}`;
-    const opt1 = document.createElement("option");
-    opt1.value = item.id;
-    opt1.textContent = label;
-    const opt2 = opt1.cloneNode(true);
-    baseSel.appendChild(opt1);
-    targetSel.appendChild(opt2);
-  }
+  const fill = (sel) => {
+    sel.innerHTML = "";
+    const addGroup = (label, list) => {
+      if (!list.length) return;
+      const og = document.createElement("optgroup");
+      og.label = label;
+      for (const item of list) {
+        const opt = document.createElement("option");
+        opt.value = item.id;
+        opt.textContent = `v${item.version || 1} — ${item.title}`;
+        og.appendChild(opt);
+      }
+      sel.appendChild(og);
+    };
+    addGroup("This version history", lineage);
+    addGroup("Other diagrams", others);
+  };
+  fill(baseSel);
+  fill(targetSel);
 
+  const pool = [...lineage, ...others];
   const defaultBase =
-    (rec.parent_id && items.some((i) => i.id === rec.parent_id) && rec.parent_id) ||
-    items[0].id;
+    (rec.parent_id && pool.some((i) => i.id === rec.parent_id) && rec.parent_id) ||
+    (pool.find((i) => i.id !== rec.id) || pool[0]).id;
   baseSel.value = defaultBase;
   targetSel.value = rec.id;
 
@@ -883,6 +1008,7 @@ async function displayRecord(rec) {
   $("resultMeta").textContent = `v${rec.version || 1} · ${rec.provider_format} · ${rec.model} · ${rec.id}`;
   setRefineMode(rec);
   renderDiffSummaryCard(rec);
+  renderReasoningCard(rec);
   renderMemoryTrail(rec);
   loadLineage(rec);
 
@@ -1423,6 +1549,78 @@ async function init() {
   };
 
   $("refreshHistoryBtn").onclick = refreshHistory;
+
+  // Collapsible fixed sidebar
+  const STORAGE_SIDEBAR_KEY = "wsd_sidebar_collapsed_v1";
+  const applySidebar = (collapsed) => {
+    $("workspaceGrid").classList.toggle("sidebar-collapsed", collapsed);
+    const btn = $("sidebarToggleBtn");
+    btn.setAttribute("aria-expanded", String(!collapsed));
+    btn.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Minimize sidebar");
+    btn.title = collapsed ? "Expand sidebar" : "Minimize sidebar";
+    try {
+      localStorage.setItem(STORAGE_SIDEBAR_KEY, collapsed ? "1" : "0");
+    } catch {}
+  };
+  applySidebar(localStorage.getItem(STORAGE_SIDEBAR_KEY) === "1");
+  $("sidebarToggleBtn").onclick = () =>
+    applySidebar(!$("workspaceGrid").classList.contains("sidebar-collapsed"));
+  document.querySelectorAll("[data-rail-target]").forEach((b) => {
+    b.onclick = () => {
+      applySidebar(false);
+      const target = $(b.dataset.railTarget);
+      setTimeout(() => target && target.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
+    };
+  });
+
+  // Regenerate current diagram as a new tracked version
+  $("regenerateBtn").onclick = async () => {
+    const rec = state.currentRecord;
+    if (!rec) return;
+    const statusEl = $("generateStatus");
+    let cfg;
+    try {
+      cfg = getLLMConfigFromForm();
+    } catch (e) {
+      showStatus(statusEl, e.message, "err");
+      return;
+    }
+    persistLastConfig();
+    hideStatus(statusEl);
+    const abortCtrl = new AbortController();
+    setButtonLoading($("regenerateBtn"), true, "Regenerating…");
+    startLoadingTracker({
+      title: `Regenerating v${rec.version || 1} as v${(rec.version || 1) + 1} (${cfg.model})…`,
+      mode: "generate",
+      abortController: abortCtrl,
+    });
+    try {
+      const payload = {
+        prompt: $("promptInput").value.trim() || rec.prompt || "",
+        llm: cfg,
+        title_override: $("titleInput").value.trim() || null,
+        lang: $("langSelect").value,
+        show_canvas_legend: $("legendChk").checked,
+        regenerate_of: rec.id,
+      };
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: abortCtrl.signal,
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(formatApiError(body, "Regeneration failed"));
+      await displayRecord(body);
+      await refreshHistory();
+      activateOutputTab("compare");
+    } catch (e) {
+      showStatus(statusEl, e.name === "AbortError" ? "Regeneration cancelled." : e.message, e.name === "AbortError" ? "info" : "err");
+    } finally {
+      stopLoadingTracker();
+      setButtonLoading($("regenerateBtn"), false);
+    }
+  };
 }
 
 init();

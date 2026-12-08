@@ -60,10 +60,33 @@ class DiagramSpec(BaseModel):
     show_canvas_legend: bool = True
     architecture_summary: str = ""
     key_flows: list[str] = Field(default_factory=list)
+    reasoning: str = ""
+    change_notes: list[str] = Field(default_factory=list)
     icons: list[IconSpec] = Field(default_factory=list)
     groups: list[GroupSpec] = Field(default_factory=list)
     nodes: list[NodeSpec] = Field(..., min_length=1)
     edges: list[EdgeSpec] = Field(default_factory=list)
+
+
+    @field_validator("change_notes", "key_flows", mode="before")
+    @classmethod
+    def _coerce_str_list(cls, value):
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        if isinstance(value, list):
+            return [v if isinstance(v, str) else str(v) for v in value]
+        return value
+
+    @field_validator("reasoning", mode="before")
+    @classmethod
+    def _coerce_reasoning(cls, value):
+        if value is None:
+            return ""
+        if isinstance(value, list):
+            return " ".join(str(v) for v in value)
+        return value if isinstance(value, str) else str(value)
 
 
 class ReferenceImage(BaseModel):
@@ -103,6 +126,7 @@ class GenerateRequest(BaseModel):
     lang: str = "en"
     show_canvas_legend: bool = True
     parent_generation_id: str | None = None
+    regenerate_of: str | None = None
     base_spec: DiagramSpec | None = None
     reference_images: list[ReferenceImage] = Field(default_factory=list, max_length=4)
 

@@ -254,19 +254,34 @@ async def run_generation(req: GenerateRequest) -> GenerationRecord:
             ]
         parent_spec = req.base_spec or parent.spec
 
+    regen_spec: DiagramSpec | None = None
+    effective_req_prompt = req.prompt
+    if req.regenerate_of and not req.parent_generation_id:
+        prev = get_generation(req.regenerate_of)
+        parent_id = prev.id
+        root_id = prev.root_id or prev.id
+        parent_version = prev.version
+        version = prev.version + 1
+        prior_history = list(prev.conversation_history)
+        parent_spec = prev.spec
+        regen_spec = prev.spec
+        if not (req.prompt or "").strip():
+            effective_req_prompt = prev.prompt
+
     spec, endpoint = await generate_diagram_spec(
-        req.prompt,
+        effective_req_prompt,
         req.llm,
         title_override=req.title_override,
         lang=req.lang,
         show_canvas_legend=req.show_canvas_legend,
-        parent_spec=parent_spec,
+        parent_spec=parent_spec if req.parent_generation_id else None,
         prior_history=prior_history,
         reference_images=req.reference_images,
+        regenerate_from=regen_spec,
     )
     gen_id = _make_generation_id(spec.title)
     out_dir = OUTPUTS_DIR / gen_id
-    effective_prompt = (req.prompt or "").strip() or (
+    effective_prompt = (effective_req_prompt or "").strip() or (
         f"Reference image diagram ({', '.join(i.name for i in req.reference_images)})"
     )
     return await materialize_spec(
@@ -477,6 +492,16 @@ def compare_generations(base_id: str, target_id: str) -> dict:
             "png_dark_url": f"/api/generations/{rec.id}/files/diagram-dark.png",
             "svg_light_url": f"/api/generations/{rec.id}/files/diagram.svg",
             "svg_dark_url": f"/api/generations/{rec.id}/files/diagram-dark.svg",
+            "lede": rec.spec.lede,
+            "architecture_summary": rec.spec.architecture_summary,
+            "key_flows": rec.spec.key_flows,
+            "reasoning": rec.spec.reasoning,
+            "change_notes": rec.spec.change_notes,
+            "stats": {
+                "nodes": len(rec.spec.nodes),
+                "groups": len(rec.spec.groups),
+                "edges": len(rec.spec.edges),
+            },
         }
 
     return {

@@ -67,6 +67,15 @@ def generate_markdown(spec: DiagramSpec, meta: dict, manifest: dict) -> str:
             "",
         ])
 
+    if spec.reasoning.strip() or spec.change_notes:
+        lines.extend(["## AI Reasoning", ""])
+        if spec.reasoning.strip():
+            lines.extend([spec.reasoning.strip(), ""])
+        for note in spec.change_notes:
+            if note.strip():
+                lines.append(f"- {note.strip()}")
+        lines.append("")
+
     if spec.key_flows:
         lines.extend(["## Key Flows", ""])
         for flow in spec.key_flows:
