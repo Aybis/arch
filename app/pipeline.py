@@ -1,0 +1,480 @@
+"""End-to-end diagram generation pipeline producing HTML, PNG, SVG, and Markdown files."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import re
+import shutil
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.builder import build_self_contained_html
+from app.config import OUTPUTS_DIR
+from app.icons import resolve_icons
+from app.layout import render_draft_html
+from app.llm_client import generate_diagram_spec
+from app.markdown_gen import generate_markdown
+from app.models import (
+    DiagramSpec,
+    GenerateRequest,
+    GenerationFile,
+    GenerationRecord,
+    ReferenceImage,
+    RerenderRequest,
+    RevisionEntry,
+    SavedReference,
+)
+from app.renderer import render_all_visuals
+
+ALLOWED_OUTPUT_FILES: dict[str, tuple[str, str]] = {
+    "diagram.png": ("png", "image/png"),
+    "diagram-dark.png": ("png-dark", "image/png"),
+    "diagram.svg": ("svg", "image/svg+xml"),
+    "diagram-dark.svg": ("svg-dark", "image/svg+xml"),
+    "diagram.html": ("html", "text/html; charset=utf-8"),
+    "diagram.md": ("md", "text/markdown; charset=utf-8"),
+    "spec.json": ("json", "application/json; charset=utf-8"),
+}
+
+BUNDLE_FILES = (
+    "diagram.html",
+    "diagram.png",
+    "diagram-dark.png",
+    "diagram.svg",
+    "diagram-dark.svg",
+    "diagram.md",
+    "spec.json",
+)
+
+_RENDER_LOCK = asyncio.Lock()
+
+
+def _slugify(text: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", (text or "diagram").lower()).strip("-")
+    return slug[:36] or "diagram"
+
+
+def _make_generation_id(title: str) -> str:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    suffix = uuid.uuid4().hex[:6]
+    return f"{ts}_{_slugify(title)}_{suffix}"
+
+
+def _build_file_list(gen_id: str, out_dir: Path) -> list[GenerationFile]:
+    files: list[GenerationFile] = []
+    for fname, (fmt, _) in ALLOWED_OUTPUT_FILES.items():
+        p = out_dir / fname
+        if p.is_file():
+            files.append(
+                GenerationFile(
+                    name=fname,
+                    format=fmt,
+                    size_bytes=p.stat().st_size,
+                    url=f"/api/generations/{gen_id}/files/{fname}",
+                    download_url=f"/api/generations/{gen_id}/files/{fname}?download=1",
+                )
+            )
+    return files
+
+
+_REF_EXT_MAP = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
+def _save_reference_images(
+    gen_id: str, out_dir: Path, images: list[ReferenceImage] | None
+) -> list[SavedReference]:
+    if not images:
+        return []
+    refs_dir = out_dir / "_references"
+    refs_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[SavedReference] = []
+    for idx, img in enumerate(images, start=1):
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", (img.name or "reference").strip()).strip("._") or "reference"
+        stem = Path(safe).stem[:40] or "reference"
+        ext = _REF_EXT_MAP.get(img.media_type, ".png")
+        saved_name = f"{idx:02d}_{stem}{ext}"
+        raw_bytes = base64.b64decode(img.data_base64, validate=True)
+        (refs_dir / saved_name).write_bytes(raw_bytes)
+        saved.append(
+            SavedReference(
+                name=saved_name,
+                media_type=img.media_type,
+                url=f"/api/generations/{gen_id}/references/{saved_name}",
+            )
+        )
+    return saved
+
+
+async def materialize_spec(
+    spec: DiagramSpec,
+    out_dir: Path,
+    *,
+    gen_id: str,
+    prompt: str,
+    llm_meta: dict,
+    parent_id: str | None = None,
+    root_id: str | None = None,
+    version: int = 1,
+    prior_history: list[RevisionEntry] | None = None,
+    reference_images: list[ReferenceImage] | None = None,
+) -> GenerationRecord:
+    """Resolve icons, build HTML, render PNGs & SVGs, write Markdown & metadata."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    icons_dir = out_dir / "_icons"
+    saved_refs = _save_reference_images(gen_id, out_dir, reference_images)
+
+    # 1. Save spec.json
+    (out_dir / "spec.json").write_text(
+        spec.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
+    )
+
+    # 2. Resolve icons (runs fetch_icons.py if needed)
+    manifest, warnings = await asyncio.to_thread(resolve_icons, spec, icons_dir)
+
+    # 3. Generate draft HTML and self-contained HTML
+    draft_html = render_draft_html(spec, manifest)
+    (out_dir / "draft.html").write_text(draft_html, encoding="utf-8")
+
+    built_html = build_self_contained_html(draft_html, icons_dir)
+    html_path = out_dir / "diagram.html"
+    html_path.write_text(built_html, encoding="utf-8")
+
+    # 4. Render PNG (light+dark) and SVG (light+dark) via single-session Playwright
+    async with _RENDER_LOCK:
+        render_stats = await asyncio.to_thread(render_all_visuals, html_path, out_dir)
+
+    # 5. Generate Markdown report & revision memory
+    created_at = datetime.now(timezone.utc).isoformat()
+    effective_root_id = root_id or gen_id
+    conversation_history = [
+        *(prior_history or []),
+        RevisionEntry(
+            generation_id=gen_id,
+            version=version,
+            prompt=prompt,
+            created_at=created_at,
+            reference_names=[r.name for r in saved_refs],
+        ),
+    ]
+    meta_record = {
+        "id": gen_id,
+        "created_at": created_at,
+        "title": spec.title,
+        "prompt": prompt,
+        "provider_format": llm_meta.get("provider_format", "manual"),
+        "model": llm_meta.get("model", "manual"),
+        "base_url": llm_meta.get("base_url", ""),
+        "parent_id": parent_id,
+        "root_id": effective_root_id,
+        "version": version,
+        "conversation_history": [entry.model_dump() for entry in conversation_history],
+        "reference_images": [r.model_dump() for r in saved_refs],
+        "warnings": warnings,
+        "render": render_stats,
+    }
+    md_text = generate_markdown(spec, meta_record, manifest)
+    (out_dir / "diagram.md").write_text(md_text, encoding="utf-8")
+
+    # 6. Write metadata.json (never stores api_key or base64 blobs)
+    (out_dir / "metadata.json").write_text(
+        json.dumps(meta_record, indent=2), encoding="utf-8"
+    )
+
+    return GenerationRecord(
+        id=gen_id,
+        created_at=created_at,
+        title=spec.title,
+        prompt=prompt,
+        provider_format=meta_record["provider_format"],
+        model=meta_record["model"],
+        base_url=meta_record["base_url"],
+        parent_id=parent_id,
+        root_id=effective_root_id,
+        version=version,
+        conversation_history=conversation_history,
+        reference_images=saved_refs,
+        warnings=warnings,
+        files=_build_file_list(gen_id, out_dir),
+        bundle_zip_url=f"/api/generations/{gen_id}/bundle.zip",
+        markdown=md_text,
+        spec=spec,
+    )
+
+
+async def run_generation(req: GenerateRequest) -> GenerationRecord:
+    """Generate DiagramSpec from prompt via LLM (fresh or refining parent), then materialize all formats."""
+    parent_id: str | None = None
+    root_id: str | None = None
+    version = 1
+    prior_history: list[RevisionEntry] = []
+    parent_spec: DiagramSpec | None = None
+
+    if req.parent_generation_id:
+        parent = get_generation(req.parent_generation_id)
+        parent_id = parent.id
+        root_id = parent.root_id or parent.id
+        version = parent.version + 1
+        prior_history = list(parent.conversation_history)
+        if not prior_history and parent.prompt:
+            prior_history = [
+                RevisionEntry(
+                    generation_id=parent.id,
+                    version=parent.version,
+                    prompt=parent.prompt,
+                    created_at=parent.created_at,
+                )
+            ]
+        parent_spec = req.base_spec or parent.spec
+
+    spec, endpoint = await generate_diagram_spec(
+        req.prompt,
+        req.llm,
+        title_override=req.title_override,
+        lang=req.lang,
+        show_canvas_legend=req.show_canvas_legend,
+        parent_spec=parent_spec,
+        prior_history=prior_history,
+        reference_images=req.reference_images,
+    )
+    gen_id = _make_generation_id(spec.title)
+    out_dir = OUTPUTS_DIR / gen_id
+    effective_prompt = (req.prompt or "").strip() or (
+        f"Reference image diagram ({', '.join(i.name for i in req.reference_images)})"
+    )
+    return await materialize_spec(
+        spec,
+        out_dir,
+        gen_id=gen_id,
+        prompt=effective_prompt,
+        llm_meta={
+            "provider_format": req.llm.provider_format,
+            "model": req.llm.model,
+            "base_url": endpoint,
+        },
+        parent_id=parent_id,
+        root_id=root_id,
+        version=version,
+        prior_history=prior_history,
+        reference_images=req.reference_images,
+    )
+
+
+async def run_rerender(req: RerenderRequest) -> GenerationRecord:
+    """Re-render a user-edited DiagramSpec directly without calling an LLM."""
+    parent_id: str | None = None
+    root_id: str | None = None
+    version = 1
+    prior_history: list[RevisionEntry] = []
+
+    if req.source_generation_id:
+        try:
+            parent = get_generation(req.source_generation_id)
+            parent_id = parent.id
+            root_id = parent.root_id or parent.id
+            version = parent.version + 1
+            prior_history = list(parent.conversation_history)
+        except FileNotFoundError:
+            pass
+
+    gen_id = _make_generation_id(req.spec.title)
+    out_dir = OUTPUTS_DIR / gen_id
+    prompt = "Manual spec edit" if parent_id else "Manual spec render"
+    return await materialize_spec(
+        req.spec,
+        out_dir,
+        gen_id=gen_id,
+        prompt=prompt,
+        llm_meta={
+            "provider_format": "manual-spec",
+            "model": "spec-editor",
+            "base_url": "",
+        },
+        parent_id=parent_id,
+        root_id=root_id,
+        version=version,
+        prior_history=prior_history,
+    )
+
+
+def _validate_gen_id(gen_id: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", gen_id):
+        raise FileNotFoundError("Invalid generation id.")
+    gen_dir = (OUTPUTS_DIR / gen_id).resolve()
+    if gen_dir.parent != OUTPUTS_DIR.resolve() or not gen_dir.is_dir():
+        raise FileNotFoundError(f"Generation '{gen_id}' not found.")
+    return gen_dir
+
+
+def list_generations() -> list[dict]:
+    """Return lightweight summary list of past generations sorted newest first."""
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    items: list[dict] = []
+    for entry in sorted(OUTPUTS_DIR.iterdir(), reverse=True):
+        if not entry.is_dir():
+            continue
+        meta_path = entry / "metadata.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        items.append(
+            {
+                "id": meta.get("id", entry.name),
+                "created_at": meta.get("created_at", ""),
+                "title": meta.get("title", entry.name),
+                "provider_format": meta.get("provider_format", ""),
+                "model": meta.get("model", ""),
+                "parent_id": meta.get("parent_id"),
+                "root_id": meta.get("root_id") or meta.get("id", entry.name),
+                "version": meta.get("version", 1),
+                "files": [f.model_dump() for f in _build_file_list(entry.name, entry)],
+                "bundle_zip_url": f"/api/generations/{entry.name}/bundle.zip",
+            }
+        )
+    return items
+
+
+def get_generation(gen_id: str) -> GenerationRecord:
+    gen_dir = _validate_gen_id(gen_id)
+    meta_path = gen_dir / "metadata.json"
+    spec_path = gen_dir / "spec.json"
+    md_path = gen_dir / "diagram.md"
+
+    if not meta_path.is_file() or not spec_path.is_file():
+        raise FileNotFoundError(f"Generation '{gen_id}' is incomplete.")
+
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    spec = DiagramSpec.model_validate_json(spec_path.read_text(encoding="utf-8"))
+    md_text = md_path.read_text(encoding="utf-8") if md_path.is_file() else ""
+
+    eff_id = meta.get("id", gen_id)
+    eff_version = int(meta.get("version", 1) or 1)
+    raw_history = meta.get("conversation_history")
+    if isinstance(raw_history, list) and raw_history:
+        history = [RevisionEntry.model_validate(item) for item in raw_history]
+    else:
+        history = [
+            RevisionEntry(
+                generation_id=eff_id,
+                version=eff_version,
+                prompt=meta.get("prompt", ""),
+                created_at=meta.get("created_at", ""),
+            )
+        ]
+
+    raw_refs = meta.get("reference_images") or []
+    saved_refs = [SavedReference.model_validate(item) for item in raw_refs]
+
+    return GenerationRecord(
+        id=eff_id,
+        created_at=meta.get("created_at", ""),
+        title=meta.get("title", spec.title),
+        prompt=meta.get("prompt", ""),
+        provider_format=meta.get("provider_format", ""),
+        model=meta.get("model", ""),
+        base_url=meta.get("base_url", ""),
+        parent_id=meta.get("parent_id"),
+        root_id=meta.get("root_id") or eff_id,
+        version=eff_version,
+        conversation_history=history,
+        reference_images=saved_refs,
+        warnings=meta.get("warnings", []),
+        files=_build_file_list(gen_id, gen_dir),
+        bundle_zip_url=f"/api/generations/{gen_id}/bundle.zip",
+        markdown=md_text,
+        spec=spec,
+    )
+
+
+def get_generation_lineage(gen_id: str) -> tuple[str, list[dict]]:
+    """Return all saved versions sharing the same root_id, sorted chronologically."""
+    target = get_generation(gen_id)
+    root_id = target.root_id or target.id
+
+    OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    lineage: list[dict] = []
+    for entry in OUTPUTS_DIR.iterdir():
+        if not entry.is_dir():
+            continue
+        meta_path = entry / "metadata.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        eid = meta.get("id", entry.name)
+        eroot = meta.get("root_id") or eid
+        if eroot == root_id or eid == root_id:
+            lineage.append(
+                {
+                    "id": eid,
+                    "version": int(meta.get("version", 1) or 1),
+                    "parent_id": meta.get("parent_id"),
+                    "title": meta.get("title", eid),
+                    "prompt": meta.get("prompt", ""),
+                    "created_at": meta.get("created_at", ""),
+                    "model": meta.get("model", ""),
+                    "provider_format": meta.get("provider_format", ""),
+                }
+            )
+
+    lineage.sort(key=lambda item: (item["version"], item["created_at"]))
+    return root_id, lineage
+
+
+def get_generation_file(gen_id: str, filename: str) -> tuple[Path, str]:
+    if filename not in ALLOWED_OUTPUT_FILES:
+        raise FileNotFoundError(f"Unsupported file '{filename}'.")
+    gen_dir = _validate_gen_id(gen_id)
+    file_path = (gen_dir / filename).resolve()
+    if file_path.parent != gen_dir or not file_path.is_file():
+        raise FileNotFoundError(f"File '{filename}' not found in '{gen_id}'.")
+    _, media_type = ALLOWED_OUTPUT_FILES[filename]
+    return file_path, media_type
+
+
+def get_generation_reference(gen_id: str, ref_name: str) -> tuple[Path, str]:
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", ref_name):
+        raise FileNotFoundError(f"Invalid reference filename '{ref_name}'.")
+    gen_dir = _validate_gen_id(gen_id)
+    refs_dir = (gen_dir / "_references").resolve()
+    ref_path = (refs_dir / ref_name).resolve()
+    if ref_path.parent != refs_dir or not ref_path.is_file():
+        raise FileNotFoundError(f"Reference image '{ref_name}' not found in '{gen_id}'.")
+    ext = ref_path.suffix.lower()
+    media_map = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+    return ref_path, media_map.get(ext, "application/octet-stream")
+
+
+def build_zip_bytes(gen_id: str) -> bytes:
+    gen_dir = _validate_gen_id(gen_id)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fname in BUNDLE_FILES:
+            fpath = gen_dir / fname
+            if fpath.is_file():
+                zf.write(fpath, arcname=fname)
+    return buf.getvalue()
+
+
+def delete_generation(gen_id: str) -> None:
+    gen_dir = _validate_gen_id(gen_id)
+    shutil.rmtree(gen_dir)

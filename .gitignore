@@ -1,0 +1,21 @@
+# Python / environment / OS
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.DS_Store
+
+# Generated runtime data & icon cache
+outputs/*
+!outputs/.gitkeep
+app/icon_cache/
+
+# Pre-existing local diagram artifacts & loose icon files
+/icons/
+/diagram-*.html
+/diagram-*.png
+/diagram-*.svg
+/out.html
+/out.png
+/out-dark.png

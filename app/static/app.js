@@ -1,0 +1,1028 @@
+const PRESETS = {
+  custom_openai: {
+    provider_format: "openai",
+    base_url: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+  },
+  openai: {
+    provider_format: "openai",
+    base_url: "https://api.openai.com/v1",
+    model: "gpt-4.1-mini",
+  },
+  openrouter: {
+    provider_format: "openai",
+    base_url: "https://openrouter.ai/api/v1",
+    model: "anthropic/claude-3.5-sonnet",
+  },
+  ollama: {
+    provider_format: "openai",
+    base_url: "http://localhost:11434/v1",
+    model: "qwen2.5-coder:14b",
+  },
+  anthropic: {
+    provider_format: "anthropic",
+    base_url: "https://api.anthropic.com",
+    model: "claude-3-5-sonnet-latest",
+  },
+  custom_anthropic: {
+    provider_format: "anthropic",
+    base_url: "https://api.anthropic.com",
+    model: "claude-3-5-sonnet-latest",
+  },
+};
+
+const EXAMPLES = {
+  saas: "Modern Next.js SaaS application hosted on Vercel talking to a Hono API on Cloudflare Workers, authenticated with Better Auth, storing transactional data in PostgreSQL (Neon) and caching sessions in Upstash Redis, with GitHub Actions CI/CD deploying via Terraform.",
+  aws: "AWS production architecture: Users connect through Amazon CloudFront and WAF to an Application Load Balancer in Public Subnets inside an AWS VPC, routing to Amazon ECS Fargate microservices in Private Subnets, pushing async jobs to Amazon SQS consumed by AWS Lambda workers, and persisting state in Amazon RDS PostgreSQL and Amazon S3.",
+  rag: "Enterprise AI RAG pipeline: Web client sends queries through Kong API Gateway to a FastAPI orchestrator calling a custom LLM Gateway (OpenAI & Anthropic), retrieving embeddings from Qdrant vector database and Redis semantic cache, with ingestion workers fed by Apache Kafka.",
+};
+
+const STORAGE_PROFILES_KEY = "wsd_llm_profiles_v1";
+const STORAGE_LAST_CFG_KEY = "wsd_llm_last_cfg_v1";
+const MAX_REF_IMAGES = 4;
+const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+const state = {
+  providerFormat: "openai",
+  currentRecord: null,
+  refineParent: null,
+  lineageItems: [],
+  referenceImages: [],
+  previewDark: false,
+  mdRawMode: false,
+  svgLightText: "",
+  svgDarkText: "",
+};
+
+const $ = (id) => document.getElementById(id);
+
+function setProviderFormat(fmt) {
+  state.providerFormat = fmt === "anthropic" ? "anthropic" : "openai";
+  document.querySelectorAll(".seg-btn[data-format]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.format === state.providerFormat);
+  });
+  $("formatPill").textContent = state.providerFormat === "anthropic" ? "Anthropic" : "OpenAI";
+  $("endpointHint").textContent =
+    state.providerFormat === "anthropic"
+      ? "POST .../v1/messages (x-api-key + anthropic-version)"
+      : "POST .../chat/completions (Bearer token)";
+  $("anthropicVersionField").style.display = state.providerFormat === "anthropic" ? "block" : "none";
+}
+
+function setRefineMode(record) {
+  state.refineParent = record || null;
+  const banner = $("refineBanner");
+  const newBtn = $("newDiagramBtn");
+  const freshEx = $("freshExamplesRow");
+  const refineEx = $("refineExamplesRow");
+  const genBtn = $("generateBtn");
+  const promptEl = $("promptInput");
+
+  if (state.refineParent) {
+    const v = state.refineParent.version || 1;
+    $("refineVersionBadge").textContent = `v${v}`;
+    $("refineBannerText").textContent =
+      `Refining "${state.refineParent.title}" (v${v}) — model keeps this diagram in memory and applies your adjustments.`;
+    banner.classList.remove("hidden");
+    newBtn.classList.remove("hidden");
+    freshEx.classList.add("hidden");
+    refineEx.classList.remove("hidden");
+    genBtn.textContent = `Regenerate with adjustments (v${v + 1})`;
+    promptEl.placeholder =
+      "Describe adjustments to the current diagram (e.g., 'Add Redis cache between API and DB', 'Move worker into a Private Subnet')...";
+  } else {
+    banner.classList.add("hidden");
+    newBtn.classList.add("hidden");
+    freshEx.classList.remove("hidden");
+    refineEx.classList.add("hidden");
+    $("useEditedSpecChk").checked = false;
+    genBtn.textContent = "Generate all outputs";
+    promptEl.placeholder =
+      "Describe your tech stack, cloud boundaries, services, databases, and request flows (or paste/drop an architecture image)...";
+  }
+  updateRefineThisButton();
+}
+
+function updateRefineThisButton() {
+  const btn = $("refineThisBtn");
+  if (!btn) return;
+  const show =
+    state.currentRecord &&
+    (!state.refineParent || state.refineParent.id !== state.currentRecord.id);
+  btn.classList.toggle("hidden", !show);
+}
+
+function getLLMConfigFromForm() {
+  let extraHeaders = {};
+  const rawHeaders = $("extraHeadersInput").value.trim();
+  if (rawHeaders) {
+    try {
+      extraHeaders = JSON.parse(rawHeaders);
+    } catch {
+      throw new Error("Extra Headers must be a valid JSON object.");
+    }
+  }
+  return {
+    provider_format: state.providerFormat,
+    base_url: $("baseUrlInput").value.trim(),
+    api_key: $("apiKeyInput").value,
+    use_server_key: $("useServerKeyChk").checked,
+    model: $("modelInput").value.trim(),
+    temperature: parseFloat($("tempInput").value || "0.2"),
+    max_tokens: parseInt($("maxTokensInput").value || "8192", 10),
+    anthropic_version: $("anthropicVersionInput").value.trim() || "2023-06-01",
+    extra_headers: extraHeaders,
+    timeout_seconds: 120,
+  };
+}
+
+function applyLLMConfigToForm(cfg) {
+  if (!cfg) return;
+  if (cfg.provider_format) setProviderFormat(cfg.provider_format);
+  if (cfg.base_url !== undefined) $("baseUrlInput").value = cfg.base_url;
+  if (cfg.model !== undefined) $("modelInput").value = cfg.model;
+  if (cfg.api_key !== undefined) $("apiKeyInput").value = cfg.api_key;
+  if (cfg.use_server_key !== undefined) $("useServerKeyChk").checked = !!cfg.use_server_key;
+  if (cfg.temperature !== undefined) $("tempInput").value = cfg.temperature;
+  if (cfg.max_tokens !== undefined) $("maxTokensInput").value = cfg.max_tokens;
+  if (cfg.anthropic_version !== undefined) $("anthropicVersionInput").value = cfg.anthropic_version;
+  if (cfg.extra_headers) {
+    $("extraHeadersInput").value =
+      Object.keys(cfg.extra_headers).length > 0 ? JSON.stringify(cfg.extra_headers) : "";
+  }
+}
+
+function persistLastConfig() {
+  try {
+    const cfg = getLLMConfigFromForm();
+    const safeCfg = { ...cfg, api_key: "" };
+    localStorage.setItem(STORAGE_LAST_CFG_KEY, JSON.stringify(safeCfg));
+  } catch {
+    // ignore invalid intermediate JSON
+  }
+}
+
+function loadProfiles() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_PROFILES_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function renderProfiles() {
+  const list = $("profilesList");
+  const profiles = loadProfiles();
+  list.innerHTML = "";
+  if (profiles.length === 0) {
+    list.innerHTML = '<span class="type-caption">No saved profiles yet.</span>';
+    return;
+  }
+  profiles.forEach((p, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "profile-chip";
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.textContent = `${p.name} (${p.config.provider_format})`;
+    loadBtn.onclick = () => applyLLMConfigToForm(p.config);
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "del-x";
+    delBtn.textContent = "×";
+    delBtn.title = "Delete profile";
+    delBtn.onclick = () => {
+      const next = loadProfiles().filter((_, i) => i !== idx);
+      localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(next));
+      renderProfiles();
+    };
+    chip.append(loadBtn, delBtn);
+    list.appendChild(chip);
+  });
+}
+
+function showStatus(el, msg, kind = "info") {
+  el.textContent = msg;
+  el.className = `status-msg ${kind}`;
+  el.classList.remove("hidden");
+}
+
+function hideStatus(el) {
+  el.classList.add("hidden");
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderSimpleMarkdown(md, genId) {
+  const lines = md.split("\n");
+  let html = "";
+  let inList = false;
+  let inTable = false;
+  let tableHeaderDone = false;
+
+  const closeBlocks = () => {
+    if (inList) {
+      html += "</ul>";
+      inList = false;
+    }
+    if (inTable) {
+      html += "</tbody></table>";
+      inTable = false;
+      tableHeaderDone = false;
+    }
+  };
+
+  const inlineFormat = (text) => {
+    let s = escapeHtml(text);
+    s = s.replace(/!\[([^\]]*)\]\(\.\/([^)]+)\)/g, (_, alt, fname) => {
+      const url = `/api/generations/${encodeURIComponent(genId)}/files/${encodeURIComponent(fname)}`;
+      return `<img src="${url}" alt="${alt}" />`;
+    });
+    s = s.replace(/\[([^\]]+)\]\(\.\/([^)]+)\)/g, (_, label, fname) => {
+      const url = `/api/generations/${encodeURIComponent(genId)}/files/${encodeURIComponent(fname)}`;
+      return `<a href="${url}" target="_blank" rel="noopener">${label}</a>`;
+    });
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    return s;
+  };
+
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (!line.trim()) {
+      closeBlocks();
+      continue;
+    }
+    if (line.startsWith("---")) {
+      closeBlocks();
+      html += "<hr />";
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      closeBlocks();
+      html += `<h1>${inlineFormat(line.slice(2))}</h1>`;
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      closeBlocks();
+      html += `<h2>${inlineFormat(line.slice(3))}</h2>`;
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      closeBlocks();
+      html += `<h3>${inlineFormat(line.slice(4))}</h3>`;
+      continue;
+    }
+    if (line.startsWith("> ")) {
+      closeBlocks();
+      html += `<blockquote>${inlineFormat(line.slice(2))}</blockquote>`;
+      continue;
+    }
+    if (line.startsWith("|") && line.endsWith("|")) {
+      const cells = line
+        .slice(1, -1)
+        .split("|")
+        .map((c) => c.trim());
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) {
+        tableHeaderDone = true;
+        continue;
+      }
+      if (!inTable) {
+        closeBlocks();
+        inTable = true;
+        tableHeaderDone = false;
+        html += "<table><thead><tr>" + cells.map((c) => `<th>${inlineFormat(c)}</th>`).join("") + "</tr></thead><tbody>";
+      } else if (!tableHeaderDone) {
+        html += "<tr>" + cells.map((c) => `<th>${inlineFormat(c)}</th>`).join("") + "</tr>";
+      } else {
+        html += "<tr>" + cells.map((c) => `<td>${inlineFormat(c)}</td>`).join("") + "</tr>";
+      }
+      continue;
+    }
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      if (inTable) closeBlocks();
+      if (!inList) {
+        html += "<ul>";
+        inList = true;
+      }
+      html += `<li>${inlineFormat(line.slice(2))}</li>`;
+      continue;
+    }
+    closeBlocks();
+    html += `<p>${inlineFormat(line)}</p>`;
+  }
+  closeBlocks();
+  return html;
+}
+
+function applyIframeTheme() {
+  const frame = $("htmlPreviewFrame");
+  try {
+    const doc = frame.contentDocument;
+    if (!doc || !doc.documentElement) return;
+    if (state.previewDark) {
+      doc.documentElement.setAttribute("data-theme", "dark");
+    } else {
+      doc.documentElement.removeAttribute("data-theme");
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function openGenerationById(genId) {
+  const r = await fetch(`/api/generations/${encodeURIComponent(genId)}`);
+  if (r.ok) {
+    const loaded = await r.json();
+    await displayRecord(loaded);
+  }
+}
+
+async function loadLineage(rec) {
+  const bar = $("lineageBar");
+  const chips = $("lineageChips");
+  const prevBtn = $("lineagePrevBtn");
+  const nextBtn = $("lineageNextBtn");
+  chips.innerHTML = "";
+  state.lineageItems = [];
+
+  try {
+    const res = await fetch(`/api/generations/${encodeURIComponent(rec.id)}/lineage`);
+    if (!res.ok) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const data = await res.json();
+    const items = data.items || [];
+    state.lineageItems = items;
+    if (items.length <= 1) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+
+    const curIdx = items.findIndex((item) => item.id === rec.id);
+    prevBtn.disabled = curIdx <= 0;
+    nextBtn.disabled = curIdx === -1 || curIdx >= items.length - 1;
+    prevBtn.onclick = () => {
+      if (curIdx > 0) openGenerationById(items[curIdx - 1].id);
+    };
+    nextBtn.onclick = () => {
+      if (curIdx >= 0 && curIdx < items.length - 1) openGenerationById(items[curIdx + 1].id);
+    };
+
+    items.forEach((item, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "lineage-arrow";
+        sep.textContent = "→";
+        chips.appendChild(sep);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "lineage-chip" + (item.id === rec.id ? " active" : "");
+      btn.textContent = `v${item.version}`;
+      btn.title = `${item.title} — ${item.prompt}`;
+      btn.onclick = () => {
+        if (item.id !== rec.id) openGenerationById(item.id);
+      };
+      chips.appendChild(btn);
+    });
+  } catch {
+    bar.classList.add("hidden");
+  }
+}
+
+function renderReferencePreviews() {
+  const grid = $("refImagesPreview");
+  const clearBtn = $("clearRefBtn");
+  grid.innerHTML = "";
+  if (state.referenceImages.length === 0) {
+    grid.classList.add("hidden");
+    clearBtn.classList.add("hidden");
+    return;
+  }
+  grid.classList.remove("hidden");
+  clearBtn.classList.remove("hidden");
+
+  state.referenceImages.forEach((img, idx) => {
+    const card = document.createElement("div");
+    card.className = "ref-thumb-card";
+    card.onclick = (ev) => ev.stopPropagation();
+
+    const thumb = document.createElement("img");
+    thumb.src = img.previewUrl;
+    thumb.alt = img.name;
+
+    const meta = document.createElement("div");
+    meta.className = "ref-thumb-meta";
+    const name = document.createElement("div");
+    name.className = "ref-thumb-name";
+    name.textContent = img.name;
+    const size = document.createElement("div");
+    size.className = "ref-thumb-size";
+    size.textContent = `${Math.max(1, Math.round(img.sizeBytes / 1024))} KB`;
+    meta.append(name, size);
+
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "ref-thumb-remove";
+    rm.textContent = "×";
+    rm.title = "Remove reference image";
+    rm.onclick = (ev) => {
+      ev.stopPropagation();
+      state.referenceImages.splice(idx, 1);
+      renderReferencePreviews();
+    };
+
+    card.append(thumb, meta, rm);
+    grid.appendChild(card);
+  });
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function maybeDownscaleDataUrl(dataUrl, mediaType) {
+  return new Promise((resolve) => {
+    if (mediaType === "image/gif") {
+      resolve({ dataUrl, mediaType });
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1600;
+      const w = img.naturalWidth || 0;
+      const h = img.naturalHeight || 0;
+      if (w <= maxDim && h <= maxDim && dataUrl.length < 3_500_000) {
+        resolve({ dataUrl, mediaType });
+        return;
+      }
+      const scale = Math.min(1, maxDim / Math.max(w, h, 1));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const outType = mediaType === "image/png" ? "image/png" : "image/jpeg";
+      const outUrl = canvas.toDataURL(outType, 0.9);
+      resolve({ dataUrl: outUrl, mediaType: outType });
+    };
+    img.onerror = () => resolve({ dataUrl, mediaType });
+    img.src = dataUrl;
+  });
+}
+
+async function addReferenceFiles(fileList) {
+  const statusEl = $("generateStatus");
+  const files = Array.from(fileList || []);
+  for (const file of files) {
+    if (state.referenceImages.length >= MAX_REF_IMAGES) {
+      showStatus(statusEl, `Maximum ${MAX_REF_IMAGES} reference images per request.`, "err");
+      break;
+    }
+    const mime = file.type || "image/png";
+    if (!ALLOWED_IMAGE_TYPES.has(mime)) {
+      showStatus(statusEl, `Unsupported image format "${file.name}". Use PNG, JPEG, WebP, or GIF.`, "err");
+      continue;
+    }
+    try {
+      const rawUrl = await readFileAsDataUrl(file);
+      const { dataUrl, mediaType } = await maybeDownscaleDataUrl(rawUrl, mime);
+      const sepIdx = dataUrl.indexOf(";base64,");
+      const b64 = sepIdx !== -1 ? dataUrl.slice(sepIdx + 8) : dataUrl;
+      state.referenceImages.push({
+        name: file.name || `reference-${state.referenceImages.length + 1}.png`,
+        media_type: mediaType,
+        data_base64: b64,
+        previewUrl: dataUrl,
+        sizeBytes: Math.round((b64.length * 3) / 4),
+      });
+    } catch (err) {
+      showStatus(statusEl, err.message, "err");
+    }
+  }
+  renderReferencePreviews();
+}
+
+function renderMemoryTrail(rec) {
+  const box = $("memoryTrailBox");
+  const summary = $("memoryTrailSummary");
+  const list = $("memoryTrailList");
+  const history = rec.conversation_history || [];
+  list.innerHTML = "";
+  if (history.length === 0) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  summary.textContent = `Prompt memory trail (${history.length} ${history.length === 1 ? "version" : "versions"})`;
+  for (const entry of history) {
+    const li = document.createElement("li");
+    const badge = document.createElement("code");
+    badge.textContent = `v${entry.version}`;
+    const txt = document.createElement("span");
+    txt.textContent = entry.prompt;
+    li.append(badge, txt);
+    if (entry.reference_names && entry.reference_names.length > 0) {
+      for (const rname of entry.reference_names) {
+        const refTag = document.createElement("span");
+        refTag.className = "memory-ref-pill";
+        refTag.textContent = `ref: ${rname}`;
+        li.appendChild(refTag);
+      }
+    }
+    list.appendChild(li);
+  }
+}
+
+async function displayRecord(rec) {
+  state.currentRecord = rec;
+  $("resultsSection").classList.remove("hidden");
+  $("resultTitle").textContent = rec.title;
+  $("resultMeta").textContent = `v${rec.version || 1} · ${rec.provider_format} · ${rec.model} · ${rec.id}`;
+  setRefineMode(rec);
+  renderMemoryTrail(rec);
+  loadLineage(rec);
+
+  const wb = $("warningsBanner");
+  if (rec.warnings && rec.warnings.length > 0) {
+    wb.textContent = "Notes: " + rec.warnings.join(" | ");
+    wb.classList.remove("hidden");
+  } else {
+    wb.classList.add("hidden");
+  }
+
+  const dlBar = $("downloadBar");
+  dlBar.innerHTML = "";
+  const labelMap = {
+    "diagram.png": "PNG (Light)",
+    "diagram-dark.png": "PNG (Dark)",
+    "diagram.svg": "SVG (Light)",
+    "diagram-dark.svg": "SVG (Dark)",
+    "diagram.html": "HTML",
+    "diagram.md": "MD",
+  };
+  for (const f of rec.files) {
+    if (!labelMap[f.name]) continue;
+    const a = document.createElement("a");
+    a.className = "btn btn-secondary btn-compact";
+    a.href = f.download_url;
+    a.download = f.name;
+    a.textContent = labelMap[f.name];
+    dlBar.appendChild(a);
+  }
+  const zipBtn = document.createElement("a");
+  zipBtn.className = "btn btn-primary btn-compact";
+  zipBtn.href = rec.bundle_zip_url;
+  zipBtn.textContent = "All (.zip)";
+  dlBar.appendChild(zipBtn);
+
+  const htmlFile = rec.files.find((f) => f.name === "diagram.html");
+  if (htmlFile) {
+    $("openFullscreenLink").href = htmlFile.url;
+    $("htmlPreviewFrame").src = htmlFile.url;
+  }
+
+  const ts = Date.now();
+  $("pngLightImg").src = `/api/generations/${encodeURIComponent(rec.id)}/files/diagram.png?t=${ts}`;
+  $("pngDarkImg").src = `/api/generations/${encodeURIComponent(rec.id)}/files/diagram-dark.png?t=${ts}`;
+
+  try {
+    const [rL, rD] = await Promise.all([
+      fetch(`/api/generations/${encodeURIComponent(rec.id)}/files/diagram.svg`),
+      fetch(`/api/generations/${encodeURIComponent(rec.id)}/files/diagram-dark.svg`),
+    ]);
+    state.svgLightText = await rL.text();
+    state.svgDarkText = await rD.text();
+    $("svgLightContainer").innerHTML = state.svgLightText;
+    $("svgDarkContainer").innerHTML = state.svgDarkText;
+  } catch {
+    $("svgLightContainer").textContent = "Failed to load SVG.";
+  }
+
+  $("mdRawView").textContent = rec.markdown || "";
+  $("mdRenderedView").innerHTML = renderSimpleMarkdown(rec.markdown || "", rec.id);
+
+  $("specJsonEditor").value = JSON.stringify(rec.spec, null, 2);
+
+  document.querySelectorAll(".history-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.id === rec.id);
+  });
+}
+
+async function refreshHistory() {
+  const res = await fetch("/api/generations");
+  const data = await res.json();
+  const list = $("historyList");
+  list.innerHTML = "";
+  if (!data.items || data.items.length === 0) {
+    list.innerHTML = '<div class="empty-note">No generated diagrams yet.</div>';
+    return;
+  }
+  for (const item of data.items) {
+    const row = document.createElement("div");
+    row.className = "history-item";
+    row.dataset.id = item.id;
+    if (state.currentRecord && state.currentRecord.id === item.id) {
+      row.classList.add("active");
+    }
+
+    const left = document.createElement("div");
+    const titleRow = document.createElement("div");
+    titleRow.className = "history-title-row";
+    const title = document.createElement("div");
+    title.className = "history-title";
+    title.textContent = item.title;
+    const vTag = document.createElement("span");
+    vTag.className = "version-tag";
+    vTag.textContent = `v${item.version || 1}`;
+    titleRow.append(vTag, title);
+    const meta = document.createElement("div");
+    meta.className = "history-meta";
+    meta.textContent = `${item.provider_format || "manual"} · ${item.model || ""}`;
+    left.append(titleRow, meta);
+
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn btn-ghost btn-compact";
+    del.textContent = "Delete";
+    del.onclick = async (ev) => {
+      ev.stopPropagation();
+      await fetch(`/api/generations/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      if (state.refineParent && state.refineParent.id === item.id) {
+        setRefineMode(null);
+      }
+      if (state.currentRecord && state.currentRecord.id === item.id) {
+        state.currentRecord = null;
+        $("resultsSection").classList.add("hidden");
+      } else if (state.currentRecord) {
+        loadLineage(state.currentRecord);
+      }
+      await refreshHistory();
+    };
+
+    row.onclick = async () => {
+      await openGenerationById(item.id);
+    };
+
+    row.append(left, del);
+    list.appendChild(row);
+  }
+}
+
+async function init() {
+  $("navNewDiagramBtn").onclick = () => {
+    setRefineMode(null);
+    $("promptInput").value = "";
+    state.referenceImages = [];
+    renderReferencePreviews();
+    $("promptInput").focus();
+  };
+
+  document.querySelectorAll(".seg-btn[data-format]").forEach((btn) => {
+    btn.onclick = () => {
+      setProviderFormat(btn.dataset.format);
+      persistLastConfig();
+    };
+  });
+
+  $("presetSelect").onchange = (ev) => {
+    const preset = PRESETS[ev.target.value];
+    if (preset) {
+      applyLLMConfigToForm(preset);
+      persistLastConfig();
+    }
+  };
+
+  $("toggleKeyBtn").onclick = () => {
+    const inp = $("apiKeyInput");
+    const isPass = inp.type === "password";
+    inp.type = isPass ? "text" : "password";
+    $("toggleKeyBtn").textContent = isPass ? "Hide" : "Show";
+  };
+
+  try {
+    const [hRes, dRes] = await Promise.all([
+      fetch("/api/health"),
+      fetch("/api/config/defaults"),
+    ]);
+    const health = await hRes.json();
+    const hb = $("healthBadge");
+    if (health.status === "ok" && health.playwright_installed) {
+      hb.textContent = "Runtime OK";
+      hb.className = "pill pill-ok";
+    } else {
+      hb.textContent = "Playwright missing";
+      hb.className = "pill pill-err";
+    }
+
+    const defaults = await dRes.json();
+    applyLLMConfigToForm(defaults);
+    $("serverKeyStatus").textContent = defaults.has_server_api_key ? "(configured)" : "(empty)";
+    if (defaults.has_server_api_key) {
+      $("useServerKeyChk").checked = true;
+    }
+  } catch {
+    $("healthBadge").textContent = "Server offline";
+    $("healthBadge").className = "pill pill-err";
+  }
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_LAST_CFG_KEY) || "null");
+    if (saved) applyLLMConfigToForm(saved);
+  } catch {
+    // ignore
+  }
+
+  renderProfiles();
+  await refreshHistory();
+
+  $("saveProfileBtn").onclick = () => {
+    let cfg;
+    try {
+      cfg = getLLMConfigFromForm();
+    } catch (e) {
+      showStatus($("testResultBox"), e.message, "err");
+      return;
+    }
+    const name = prompt("Profile name (saved locally in browser):", cfg.model || "My Provider");
+    if (!name || !name.trim()) return;
+    const profiles = loadProfiles();
+    profiles.push({ name: name.trim(), config: cfg });
+    localStorage.setItem(STORAGE_PROFILES_KEY, JSON.stringify(profiles));
+    renderProfiles();
+    showStatus($("testResultBox"), `Saved profile "${name.trim()}".`, "ok");
+  };
+
+  $("testLlmBtn").onclick = async () => {
+    const box = $("testResultBox");
+    let cfg;
+    try {
+      cfg = getLLMConfigFromForm();
+    } catch (e) {
+      showStatus(box, e.message, "err");
+      return;
+    }
+    persistLastConfig();
+    showStatus(box, `Testing ${cfg.provider_format} endpoint...`, "info");
+    $("testLlmBtn").disabled = true;
+    try {
+      const res = await fetch("/api/llm/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ llm: cfg }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.detail || "Connection failed");
+      showStatus(
+        box,
+        `Connected (${body.latency_ms} ms) to ${body.endpoint} — reply: "${body.reply}"`,
+        "ok"
+      );
+    } catch (e) {
+      showStatus(box, e.message, "err");
+    } finally {
+      $("testLlmBtn").disabled = false;
+    }
+  };
+
+  document.querySelectorAll(".chip[data-example]").forEach((btn) => {
+    btn.onclick = () => {
+      $("promptInput").value = EXAMPLES[btn.dataset.example] || "";
+    };
+  });
+  document.querySelectorAll(".chip[data-refine-example]").forEach((btn) => {
+    btn.onclick = () => {
+      $("promptInput").value = btn.dataset.refineExample || "";
+    };
+  });
+
+  // Reference image upload / drag-and-drop / paste
+  const dropzone = $("refDropzone");
+  const fileInput = $("refImageInput");
+  const promptInput = $("promptInput");
+
+  $("browseRefBtn").onclick = (ev) => {
+    ev.stopPropagation();
+    fileInput.click();
+  };
+  $("clearRefBtn").onclick = (ev) => {
+    ev.stopPropagation();
+    state.referenceImages = [];
+    fileInput.value = "";
+    renderReferencePreviews();
+  };
+  dropzone.onclick = () => fileInput.click();
+  dropzone.onkeydown = (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      fileInput.click();
+    }
+  };
+  fileInput.onchange = async (ev) => {
+    await addReferenceFiles(ev.target.files);
+    fileInput.value = "";
+  };
+
+  for (const target of [dropzone, promptInput]) {
+    target.addEventListener("dragover", (ev) => {
+      ev.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+    target.addEventListener("dragleave", () => {
+      dropzone.classList.remove("dragover");
+    });
+    target.addEventListener("drop", async (ev) => {
+      ev.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+        await addReferenceFiles(ev.dataTransfer.files);
+      }
+    });
+  }
+
+  promptInput.addEventListener("paste", async (ev) => {
+    const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
+    const imgFiles = items
+      .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (imgFiles.length > 0) {
+      await addReferenceFiles(imgFiles);
+    }
+  });
+
+  $("newDiagramBtn").onclick = () => {
+    setRefineMode(null);
+    $("promptInput").value = "";
+    state.referenceImages = [];
+    renderReferencePreviews();
+    $("promptInput").focus();
+  };
+  $("refineThisBtn").onclick = () => {
+    if (state.currentRecord) {
+      setRefineMode(state.currentRecord);
+      $("promptInput").focus();
+    }
+  };
+
+  $("generateBtn").onclick = async () => {
+    const statusEl = $("generateStatus");
+    const promptVal = $("promptInput").value.trim();
+    if (promptVal.length < 3 && state.referenceImages.length === 0) {
+      showStatus(statusEl, "Please enter a prompt or attach at least one reference image.", "err");
+      return;
+    }
+    let cfg;
+    try {
+      cfg = getLLMConfigFromForm();
+    } catch (e) {
+      showStatus(statusEl, e.message, "err");
+      return;
+    }
+
+    let baseSpec = null;
+    if (state.refineParent && $("useEditedSpecChk").checked) {
+      try {
+        baseSpec = JSON.parse($("specJsonEditor").value);
+      } catch (e) {
+        showStatus(statusEl, `Edited Spec JSON is invalid: ${e.message}`, "err");
+        return;
+      }
+    }
+    persistLastConfig();
+
+    $("generateBtn").disabled = true;
+    const actionLabel = state.refineParent
+      ? `Refining v${state.refineParent.version || 1} with ${cfg.provider_format} model "${cfg.model}"`
+      : `Calling ${cfg.provider_format} model "${cfg.model}"`;
+    showStatus(
+      statusEl,
+      `${actionLabel}, fetching icons, and rendering HTML / PNG / SVG / MD...`,
+      "info"
+    );
+    try {
+      const payload = {
+        prompt: promptVal,
+        llm: cfg,
+        title_override: $("titleInput").value.trim() || null,
+        lang: $("langSelect").value,
+        show_canvas_legend: $("legendChk").checked,
+        reference_images: state.referenceImages.map(({ name, media_type, data_base64 }) => ({
+          name,
+          media_type,
+          data_base64,
+        })),
+      };
+      if (state.refineParent) {
+        payload.parent_generation_id = state.refineParent.id;
+        if (baseSpec) {
+          payload.base_spec = baseSpec;
+        }
+      }
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.detail || "Generation failed");
+      hideStatus(statusEl);
+      $("promptInput").value = "";
+      state.referenceImages = [];
+      renderReferencePreviews();
+      await displayRecord(body);
+      await refreshHistory();
+    } catch (e) {
+      showStatus(statusEl, e.message, "err");
+    } finally {
+      $("generateBtn").disabled = false;
+    }
+  };
+
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.onclick = () => {
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+      tab.classList.add("active");
+      $(`tab-${tab.dataset.tab}`).classList.add("active");
+    };
+  });
+
+  $("htmlPreviewFrame").addEventListener("load", applyIframeTheme);
+  $("previewThemeToggleBtn").onclick = () => {
+    state.previewDark = !state.previewDark;
+    $("previewThemeToggleBtn").textContent = state.previewDark ? "Preview: Dark" : "Preview: Light";
+    applyIframeTheme();
+  };
+
+  $("copySvgLightBtn").onclick = async () => {
+    await navigator.clipboard.writeText(state.svgLightText);
+  };
+  $("copySvgDarkBtn").onclick = async () => {
+    await navigator.clipboard.writeText(state.svgDarkText);
+  };
+
+  $("toggleMdModeBtn").onclick = () => {
+    state.mdRawMode = !state.mdRawMode;
+    $("mdRawView").classList.toggle("hidden", !state.mdRawMode);
+    $("mdRenderedView").classList.toggle("hidden", state.mdRawMode);
+    $("toggleMdModeBtn").textContent = state.mdRawMode ? "View rendered" : "View raw .md";
+  };
+  $("copyMdBtn").onclick = async () => {
+    if (state.currentRecord) {
+      await navigator.clipboard.writeText(state.currentRecord.markdown || "");
+    }
+  };
+
+  $("copySpecBtn").onclick = async () => {
+    await navigator.clipboard.writeText($("specJsonEditor").value);
+  };
+  $("rerenderBtn").onclick = async () => {
+    const statusEl = $("generateStatus");
+    let spec;
+    try {
+      spec = JSON.parse($("specJsonEditor").value);
+    } catch (e) {
+      showStatus(statusEl, `Invalid Spec JSON: ${e.message}`, "err");
+      return;
+    }
+    $("rerenderBtn").disabled = true;
+    showStatus(statusEl, "Re-rendering HTML / PNG / SVG / MD from edited Spec JSON...", "info");
+    try {
+      const res = await fetch("/api/rerender", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          spec,
+          source_generation_id: state.currentRecord ? state.currentRecord.id : null,
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.detail || "Re-render failed");
+      hideStatus(statusEl);
+      await displayRecord(body);
+      await refreshHistory();
+    } catch (e) {
+      showStatus(statusEl, e.message, "err");
+    } finally {
+      $("rerenderBtn").disabled = false;
+    }
+  };
+
+  $("refreshHistoryBtn").onclick = refreshHistory;
+}
+
+init();

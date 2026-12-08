@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Horus — Architecture Diagram Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Full-width Header (60px, #fdfcfc) -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <a class="brand-wordmark" href="#">
+          <span class="brand-glyph" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.2" />
+              <circle cx="10" cy="10" r="3" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+          </span>
+          <span>Horus</span>
+        </a>
+        <span class="brand-sep" aria-hidden="true">·</span>
+        <span class="brand-sub">Custom OpenAI &amp; Anthropic &rarr; PNG, SVG, HTML &amp; Markdown</span>
+      </div>
+
+      <div class="nav-actions">
+        <span id="healthBadge" class="pill">Checking runtime</span>
+        <a class="btn btn-secondary btn-header" href="/docs" target="_blank" rel="noopener">API docs</a>
+        <button id="navNewDiagramBtn" class="btn btn-primary btn-header" type="button">New diagram</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Full-Width Workspace -->
+  <main class="workspace-shell">
+    <div class="workspace-stage">
+      <div class="workspace-grid">
+        <!-- LEFT COLUMN: LLM Provider + History -->
+        <aside class="sidebar-col">
+          <!-- Provider Configuration -->
+          <section id="providerSection" class="raised-panel">
+            <div class="panel-head">
+              <h2 class="panel-title">LLM provider</h2>
+              <span id="formatPill" class="pill">OpenAI</span>
+            </div>
+
+            <div class="field">
+              <label for="presetSelect">Quick preset</label>
+              <select id="presetSelect">
+                <option value="custom_openai">Custom OpenAI-Compatible</option>
+                <option value="openai">OpenAI Official</option>
+                <option value="openrouter">OpenRouter (OpenAI Format)</option>
+                <option value="ollama">Ollama Local (OpenAI Format)</option>
+                <option value="anthropic">Anthropic Official</option>
+                <option value="custom_anthropic">Custom Anthropic-Compatible</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label>Wire format</label>
+              <div class="segmented segmented-2" role="group" aria-label="Provider Format">
+                <button type="button" class="seg-btn active" data-format="openai">OpenAI</button>
+                <button type="button" class="seg-btn" data-format="anthropic">Anthropic</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="baseUrlInput">Base URL</label>
+              <input id="baseUrlInput" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" />
+              <div class="hint" id="endpointHint">POST .../chat/completions (Bearer token)</div>
+            </div>
+
+            <div class="field">
+              <label for="apiKeyInput">API key</label>
+              <div class="input-row">
+                <input id="apiKeyInput" type="password" placeholder="sk-... or anthropic key" autocomplete="off" />
+                <button id="toggleKeyBtn" class="btn btn-secondary btn-compact" type="button">Show</button>
+              </div>
+              <label class="checkbox-row">
+                <input id="useServerKeyChk" type="checkbox" />
+                <span>Fallback to server <code>.env</code> key <span id="serverKeyStatus"></span></span>
+              </label>
+            </div>
+
+            <div class="field">
+              <label for="modelInput">Model name</label>
+              <input id="modelInput" type="text" placeholder="gpt-4.1-mini / claude-3-5-sonnet-latest" autocomplete="off" />
+            </div>
+
+            <details class="advanced-box">
+              <summary>Parameters and custom headers</summary>
+              <div class="grid-2">
+                <div class="field">
+                  <label for="tempInput">Temperature</label>
+                  <input id="tempInput" type="number" step="0.1" min="0" max="2" value="0.2" />
+                </div>
+                <div class="field">
+                  <label for="maxTokensInput">Max tokens</label>
+                  <input id="maxTokensInput" type="number" step="256" min="256" max="65536" value="8192" />
+                </div>
+              </div>
+              <div class="field" id="anthropicVersionField">
+                <label for="anthropicVersionInput">Anthropic version header</label>
+                <input id="anthropicVersionInput" type="text" value="2023-06-01" />
+              </div>
+              <div class="field">
+                <label for="extraHeadersInput">Extra headers (JSON object)</label>
+                <textarea id="extraHeadersInput" rows="2" placeholder='{"X-Custom-Header": "value"}'></textarea>
+              </div>
+            </details>
+
+            <div class="btn-row">
+              <button id="testLlmBtn" class="btn btn-secondary btn-compact" type="button">Test connection</button>
+              <button id="saveProfileBtn" class="btn btn-ghost btn-compact" type="button">Save profile</button>
+            </div>
+            <div id="testResultBox" class="status-msg hidden"></div>
+
+            <div class="profiles-block">
+              <div class="subhead">Saved profiles</div>
+              <div id="profilesList" class="profiles-list"></div>
+            </div>
+          </section>
+
+          <!-- History -->
+          <section id="historySection" class="raised-panel">
+            <div class="panel-head">
+              <h2 class="panel-title">History</h2>
+              <button id="refreshHistoryBtn" class="btn btn-secondary btn-compact" type="button">Refresh</button>
+            </div>
+            <div id="historyList" class="history-list">
+              <div class="empty-note">No generated diagrams yet.</div>
+            </div>
+          </section>
+        </aside>
+
+        <!-- RIGHT COLUMN: Prompt Composer + Live Output -->
+        <section class="main-col">
+          <!-- Prompt Composer -->
+          <div class="raised-panel">
+            <div class="panel-head">
+              <div>
+                <h1 class="panel-title">Architecture prompt</h1>
+                <p class="type-caption">Every request generates <code>diagram.png</code>, <code>diagram-dark.png</code>, <code>diagram.svg</code>, <code>diagram-dark.svg</code>, <code>diagram.html</code>, and <code>diagram.md</code></p>
+              </div>
+              <button id="newDiagramBtn" class="btn btn-secondary btn-compact hidden" type="button">Start new diagram</button>
+            </div>
+
+            <div id="refineBanner" class="refine-banner hidden">
+              <div class="refine-banner-main">
+                <span class="pill pill-ink" id="refineVersionBadge">v1</span>
+                <span id="refineBannerText">Refining diagram — model keeps this diagram in memory and applies your adjustments.</span>
+              </div>
+              <label class="checkbox-row refine-base-check">
+                <input id="useEditedSpecChk" type="checkbox" />
+                <span>Use edited Spec JSON as base</span>
+              </label>
+            </div>
+
+            <div class="examples-row" id="freshExamplesRow">
+              <span class="examples-label">Examples:</span>
+              <button class="chip" type="button" data-example="saas">SaaS Web Stack</button>
+              <button class="chip" type="button" data-example="aws">AWS Microservices</button>
+              <button class="chip" type="button" data-example="rag">AI RAG Pipeline</button>
+            </div>
+
+            <div class="examples-row hidden" id="refineExamplesRow">
+              <span class="examples-label">Quick adjustments:</span>
+              <button class="chip" type="button" data-refine-example="Add a Redis cache layer in front of the primary database with a dashed cache read/write connection.">Add Redis cache</button>
+              <button class="chip" type="button" data-refine-example="Add Prometheus metrics and OpenTelemetry observability monitoring connected to the backend services.">Add observability</button>
+              <button class="chip" type="button" data-refine-example="Organize cloud services into separate Public Subnet (gateway/load balancer) and Private Subnet (compute &amp; database) groups.">Split subnets</button>
+            </div>
+
+            <div class="field">
+              <textarea id="promptInput" rows="5" placeholder="Describe your tech stack, cloud boundaries, services, databases, and request flows (or paste/drop an architecture image)..."></textarea>
+            </div>
+
+            <div id="refDropzone" class="ref-upload-area" tabindex="0" role="button" aria-label="Attach reference images">
+              <input id="refImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+              <div class="ref-upload-row">
+                <div class="ref-upload-label">
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+                    <circle cx="7" cy="8" r="1.4" />
+                    <path d="M17.5 13l-3.8-3.8a1.2 1.2 0 0 0-1.7 0L5.5 16" />
+                  </svg>
+                  <span>Reference images (optional, max 4) — click, drag &amp; drop, or paste</span>
+                </div>
+                <div class="ref-upload-actions">
+                  <button id="clearRefBtn" class="btn btn-ghost btn-compact hidden" type="button">Clear</button>
+                  <button id="browseRefBtn" class="btn btn-secondary btn-compact" type="button">Browse</button>
+                </div>
+              </div>
+              <div id="refImagesPreview" class="ref-preview-grid hidden"></div>
+            </div>
+
+            <div class="composer-options">
+              <div class="field">
+                <label for="titleInput">Title override (optional)</label>
+                <input id="titleInput" type="text" placeholder="Auto-generated by model" />
+              </div>
+              <div class="field">
+                <label for="langSelect">Label language</label>
+                <select id="langSelect">
+                  <option value="en">English (en)</option>
+                  <option value="id">Indonesian (id)</option>
+                  <option value="ja">Japanese (ja)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="composer-footer">
+              <label class="checkbox-row">
+                <input id="legendChk" type="checkbox" checked />
+                <span>Include in-canvas legend</span>
+              </label>
+              <button id="generateBtn" class="btn btn-primary" type="button">Generate all outputs</button>
+            </div>
+
+            <div id="generateStatus" class="status-msg hidden"></div>
+          </div>
+
+          <!-- Live Output Results -->
+          <section id="resultsSection" class="raised-panel hidden">
+            <div class="results-header">
+              <div>
+                <div class="type-caption" id="resultMeta">Output bundle</div>
+                <h2 class="type-heading-sm" id="resultTitle">Diagram output</h2>
+              </div>
+              <div class="results-actions">
+                <button id="refineThisBtn" class="btn btn-secondary btn-compact hidden" type="button">Refine this version</button>
+                <div class="download-bar" id="downloadBar"></div>
+              </div>
+            </div>
+
+            <!-- Research Instrument Version Rail -->
+            <div id="lineageBar" class="research-rail hidden">
+              <div class="research-rail-top">
+                <button id="lineagePrevBtn" class="rail-circle-btn" type="button" aria-label="Previous version">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+                </button>
+                <div class="rail-track-wrap">
+                  <div class="rail-ticks" aria-hidden="true"></div>
+                  <div id="lineageChips" class="lineage-chips"></div>
+                </div>
+                <button id="lineageNextBtn" class="rail-circle-btn" type="button" aria-label="Next version">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5" /></svg>
+                </button>
+              </div>
+
+              <details id="memoryTrailBox" class="memory-trail hidden">
+                <summary id="memoryTrailSummary">Prompt memory trail</summary>
+                <ol id="memoryTrailList" class="memory-trail-list"></ol>
+              </details>
+            </div>
+
+            <div id="warningsBanner" class="warning-banner hidden"></div>
+
+            <div class="tabs-bar">
+              <div class="tabs" role="tablist">
+                <button class="tab active" data-tab="html" type="button">HTML</button>
+                <button class="tab" data-tab="png" type="button">PNG</button>
+                <button class="tab" data-tab="svg" type="button">SVG</button>
+                <button class="tab" data-tab="md" type="button">Markdown</button>
+                <button class="tab" data-tab="json" type="button">Spec JSON</button>
+              </div>
+              <div class="tab-actions">
+                <button id="previewThemeToggleBtn" class="btn btn-secondary btn-compact" type="button">Preview: Light</button>
+                <a id="openFullscreenLink" class="btn btn-secondary btn-compact" href="#" target="_blank" rel="noopener">Open fullscreen</a>
+              </div>
+            </div>
+
+            <div class="tab-pane active" id="tab-html">
+              <div class="iframe-wrap">
+                <iframe id="htmlPreviewFrame" title="Diagram HTML Preview"></iframe>
+              </div>
+            </div>
+
+            <div class="tab-pane" id="tab-png">
+              <div class="dual-grid">
+                <div class="preview-box">
+                  <div class="preview-label">diagram.png (Light)</div>
+                  <img id="pngLightImg" alt="Light PNG Preview" />
+                </div>
+                <div class="preview-box">
+                  <div class="preview-label">diagram-dark.png (Dark)</div>
+                  <img id="pngDarkImg" alt="Dark PNG Preview" />
+                </div>
+              </div>
+            </div>
+
+            <div class="tab-pane" id="tab-svg">
+              <div class="pane-toolbar">
+                <button id="copySvgLightBtn" class="btn btn-secondary btn-compact" type="button">Copy light SVG</button>
+                <button id="copySvgDarkBtn" class="btn btn-secondary btn-compact" type="button">Copy dark SVG</button>
+              </div>
+              <div class="dual-grid">
+                <div class="preview-box">
+                  <div class="preview-label">diagram.svg (Light)</div>
+                  <div id="svgLightContainer" class="svg-container"></div>
+                </div>
+                <div class="preview-box">
+                  <div class="preview-label">diagram-dark.svg (Dark)</div>
+                  <div id="svgDarkContainer" class="svg-container"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="tab-pane" id="tab-md">
+              <div class="pane-toolbar">
+                <button id="toggleMdModeBtn" class="btn btn-secondary btn-compact" type="button">View raw .md</button>
+                <button id="copyMdBtn" class="btn btn-secondary btn-compact" type="button">Copy Markdown</button>
+              </div>
+              <div id="mdRenderedView" class="md-rendered"></div>
+              <pre id="mdRawView" class="md-raw hidden"></pre>
+            </div>
+
+            <div class="tab-pane" id="tab-json">
+              <div class="pane-toolbar">
+                <button id="rerenderBtn" class="btn btn-primary btn-compact" type="button">Re-render all formats (no LLM)</button>
+                <button id="copySpecBtn" class="btn btn-secondary btn-compact" type="button">Copy JSON</button>
+              </div>
+              <textarea id="specJsonEditor" class="json-editor" rows="18" spellcheck="false"></textarea>
+            </div>
+          </section>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
