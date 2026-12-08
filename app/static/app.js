@@ -52,6 +52,9 @@ const state = {
   mdRawMode: false,
   svgLightText: "",
   svgDarkText: "",
+  loadingTimerId: null,
+  loadingStageTimers: [],
+  activeAbortController: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -89,7 +92,7 @@ function setRefineMode(record) {
     refineEx.classList.remove("hidden");
     genBtn.textContent = `Regenerate with adjustments (v${v + 1})`;
     promptEl.placeholder =
-      "Describe adjustments to the current diagram (e.g., 'Add Redis cache between API and DB', 'Move worker into a Private Subnet')...";
+      "Describe adjustments to the current diagram — paste (⌘V) or drop images directly here...";
   } else {
     banner.classList.add("hidden");
     newBtn.classList.add("hidden");
@@ -98,7 +101,7 @@ function setRefineMode(record) {
     $("useEditedSpecChk").checked = false;
     genBtn.textContent = "Generate all outputs";
     promptEl.placeholder =
-      "Describe your tech stack, cloud boundaries, services, databases, and request flows (or paste/drop an architecture image)...";
+      "Describe your architecture or adjustments — paste (⌘V) or drop images directly here...";
   }
   updateRefineThisButton();
 }
@@ -198,6 +201,94 @@ function renderProfiles() {
     chip.append(loadBtn, delBtn);
     list.appendChild(chip);
   });
+}
+
+function setButtonLoading(btn, isLoading, loadingText) {
+  if (!btn) return;
+  if (isLoading) {
+    if (!btn.dataset.origHtml) {
+      btn.dataset.origHtml = btn.innerHTML;
+    }
+    btn.disabled = true;
+    btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${escapeHtml(loadingText)}</span>`;
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.origHtml) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
+}
+
+function setLoadingStep(activeStep) {
+  document.querySelectorAll("#loadingSteps .loading-step").forEach((el) => {
+    const stepNum = parseInt(el.dataset.step || "0", 10);
+    el.classList.toggle("is-done", stepNum < activeStep);
+    el.classList.toggle("is-active", stepNum === activeStep);
+  });
+  const sub = $("loadingSubtitle");
+  if (!sub) return;
+  if (activeStep === 1) sub.textContent = "Calling LLM and building DiagramSpec JSON…";
+  else if (activeStep === 2) sub.textContent = "Resolving tech icons & computing orthogonal layout…";
+  else sub.textContent = "Rendering PNG (light/dark), vector SVG, HTML & Markdown…";
+}
+
+function startLoadingTracker({ title, mode = "generate", abortController = null }) {
+  stopLoadingTracker();
+  const panel = $("loadingPanel");
+  const timerEl = $("loadingTimer");
+  const cancelBtn = $("cancelGenerateBtn");
+  const overlay = $("resultsLoadingOverlay");
+  const resultsSec = $("resultsSection");
+
+  state.activeAbortController = abortController;
+  $("loadingTitle").textContent = title;
+  timerEl.textContent = "0.0s";
+  panel.classList.remove("hidden");
+
+  if (cancelBtn) {
+    cancelBtn.classList.toggle("hidden", !abortController);
+    cancelBtn.onclick = () => {
+      if (state.activeAbortController) {
+        state.activeAbortController.abort();
+      }
+    };
+  }
+
+  if (overlay && resultsSec && !resultsSec.classList.contains("hidden")) {
+    $("resultsOverlayText").textContent = title;
+    overlay.classList.remove("hidden");
+  }
+
+  if (mode === "rerender") {
+    setLoadingStep(2);
+    state.loadingStageTimers.push(setTimeout(() => setLoadingStep(3), 1200));
+  } else {
+    setLoadingStep(1);
+    state.loadingStageTimers.push(setTimeout(() => setLoadingStep(2), 3500));
+    state.loadingStageTimers.push(setTimeout(() => setLoadingStep(3), 8000));
+  }
+
+  const startedAt = performance.now();
+  state.loadingTimerId = setInterval(() => {
+    const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
+    timerEl.textContent = `${elapsed}s`;
+  }, 100);
+}
+
+function stopLoadingTracker() {
+  if (state.loadingTimerId) {
+    clearInterval(state.loadingTimerId);
+    state.loadingTimerId = null;
+  }
+  while (state.loadingStageTimers.length > 0) {
+    clearTimeout(state.loadingStageTimers.pop());
+  }
+  state.activeAbortController = null;
+  const panel = $("loadingPanel");
+  if (panel) panel.classList.add("hidden");
+  const overlay = $("resultsLoadingOverlay");
+  if (overlay) overlay.classList.add("hidden");
 }
 
 function showStatus(el, msg, kind = "info") {
@@ -484,9 +575,38 @@ function maybeDownscaleDataUrl(dataUrl, mediaType) {
   });
 }
 
+function extractClipboardImages(clipboardData) {
+  if (!clipboardData) return [];
+  const collected = [];
+  const seen = new Set();
+
+  const pushFile = (file) => {
+    if (!file || !file.type || !file.type.startsWith("image/")) return;
+    const key = `${file.name || ""}:${file.type}:${file.size || 0}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    collected.push(file);
+  };
+
+  if (clipboardData.items) {
+    for (const item of Array.from(clipboardData.items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        pushFile(item.getAsFile());
+      }
+    }
+  }
+  if (clipboardData.files) {
+    for (const file of Array.from(clipboardData.files)) {
+      pushFile(file);
+    }
+  }
+  return collected;
+}
+
 async function addReferenceFiles(fileList) {
   const statusEl = $("generateStatus");
   const files = Array.from(fileList || []);
+  let addedCount = 0;
   for (const file of files) {
     if (state.referenceImages.length >= MAX_REF_IMAGES) {
       showStatus(statusEl, `Maximum ${MAX_REF_IMAGES} reference images per request.`, "err");
@@ -502,18 +622,26 @@ async function addReferenceFiles(fileList) {
       const { dataUrl, mediaType } = await maybeDownscaleDataUrl(rawUrl, mime);
       const sepIdx = dataUrl.indexOf(";base64,");
       const b64 = sepIdx !== -1 ? dataUrl.slice(sepIdx + 8) : dataUrl;
+      const ext = mediaType.split("/")[1] || "png";
+      const rawName = (file.name || "").trim();
+      const displayName =
+        !rawName || rawName === "image.png"
+          ? `pasted-image-${state.referenceImages.length + 1}.${ext}`
+          : rawName;
       state.referenceImages.push({
-        name: file.name || `reference-${state.referenceImages.length + 1}.png`,
+        name: displayName,
         media_type: mediaType,
         data_base64: b64,
         previewUrl: dataUrl,
         sizeBytes: Math.round((b64.length * 3) / 4),
       });
+      addedCount += 1;
     } catch (err) {
       showStatus(statusEl, err.message, "err");
     }
   }
   renderReferencePreviews();
+  return addedCount;
 }
 
 function renderMemoryTrail(rec) {
@@ -777,7 +905,7 @@ async function init() {
     }
     persistLastConfig();
     showStatus(box, `Testing ${cfg.provider_format} endpoint...`, "info");
-    $("testLlmBtn").disabled = true;
+    setButtonLoading($("testLlmBtn"), true, "Testing…");
     try {
       const res = await fetch("/api/llm/test", {
         method: "POST",
@@ -794,7 +922,7 @@ async function init() {
     } catch (e) {
       showStatus(box, e.message, "err");
     } finally {
-      $("testLlmBtn").disabled = false;
+      setButtonLoading($("testLlmBtn"), false);
     }
   };
 
@@ -809,7 +937,7 @@ async function init() {
     };
   });
 
-  // Reference image upload / drag-and-drop / paste
+  // Unified chat-style prompt composer: paste anywhere, drag & drop, or browse
   const dropzone = $("refDropzone");
   const fileInput = $("refImageInput");
   const promptInput = $("promptInput");
@@ -824,43 +952,49 @@ async function init() {
     fileInput.value = "";
     renderReferencePreviews();
   };
-  dropzone.onclick = () => fileInput.click();
-  dropzone.onkeydown = (ev) => {
-    if (ev.key === "Enter" || ev.key === " ") {
-      ev.preventDefault();
-      fileInput.click();
+  dropzone.addEventListener("click", (ev) => {
+    if (!ev.target.closest("button") && !ev.target.closest(".ref-thumb-card")) {
+      promptInput.focus();
     }
-  };
+  });
   fileInput.onchange = async (ev) => {
     await addReferenceFiles(ev.target.files);
     fileInput.value = "";
   };
 
-  for (const target of [dropzone, promptInput]) {
-    target.addEventListener("dragover", (ev) => {
-      ev.preventDefault();
-      dropzone.classList.add("dragover");
-    });
-    target.addEventListener("dragleave", () => {
+  dropzone.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    dropzone.classList.add("dragover");
+  });
+  dropzone.addEventListener("dragleave", (ev) => {
+    if (!dropzone.contains(ev.relatedTarget)) {
       dropzone.classList.remove("dragover");
-    });
-    target.addEventListener("drop", async (ev) => {
-      ev.preventDefault();
-      dropzone.classList.remove("dragover");
-      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
-        await addReferenceFiles(ev.dataTransfer.files);
-      }
-    });
-  }
+    }
+  });
+  dropzone.addEventListener("drop", async (ev) => {
+    ev.preventDefault();
+    dropzone.classList.remove("dragover");
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+      await addReferenceFiles(ev.dataTransfer.files);
+      promptInput.focus();
+    }
+  });
 
-  promptInput.addEventListener("paste", async (ev) => {
-    const items = ev.clipboardData && ev.clipboardData.items ? Array.from(ev.clipboardData.items) : [];
-    const imgFiles = items
-      .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
-      .map((it) => it.getAsFile())
-      .filter(Boolean);
-    if (imgFiles.length > 0) {
-      await addReferenceFiles(imgFiles);
+  // Document-level paste listener so pasting an image works inside prompt OR anywhere on page
+  document.addEventListener("paste", async (ev) => {
+    const imgFiles = extractClipboardImages(ev.clipboardData);
+    if (imgFiles.length === 0) return;
+
+    const plainText = ev.clipboardData ? ev.clipboardData.getData("text/plain") : "";
+    if (!plainText) {
+      ev.preventDefault();
+    }
+    const added = await addReferenceFiles(imgFiles);
+    if (added > 0) {
+      dropzone.classList.remove("paste-flash");
+      void dropzone.offsetWidth;
+      dropzone.classList.add("paste-flash");
+      promptInput.focus();
     }
   });
 
@@ -903,16 +1037,20 @@ async function init() {
       }
     }
     persistLastConfig();
+    hideStatus(statusEl);
 
-    $("generateBtn").disabled = true;
-    const actionLabel = state.refineParent
-      ? `Refining v${state.refineParent.version || 1} with ${cfg.provider_format} model "${cfg.model}"`
-      : `Calling ${cfg.provider_format} model "${cfg.model}"`;
-    showStatus(
-      statusEl,
-      `${actionLabel}, fetching icons, and rendering HTML / PNG / SVG / MD...`,
-      "info"
-    );
+    const abortCtrl = new AbortController();
+    const isRefine = !!state.refineParent;
+    const actionLabel = isRefine
+      ? `Refining v${state.refineParent.version || 1} with ${cfg.provider_format} (${cfg.model})…`
+      : `Generating with ${cfg.provider_format} (${cfg.model})…`;
+
+    setButtonLoading($("generateBtn"), true, isRefine ? "Refining…" : "Generating…");
+    startLoadingTracker({
+      title: actionLabel,
+      mode: "generate",
+      abortController: abortCtrl,
+    });
     try {
       const payload = {
         prompt: promptVal,
@@ -936,6 +1074,7 @@ async function init() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
+        signal: abortCtrl.signal,
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.detail || "Generation failed");
@@ -946,9 +1085,15 @@ async function init() {
       await displayRecord(body);
       await refreshHistory();
     } catch (e) {
-      showStatus(statusEl, e.message, "err");
+      if (e.name === "AbortError") {
+        showStatus(statusEl, "Generation cancelled.", "info");
+      } else {
+        showStatus(statusEl, e.message, "err");
+      }
     } finally {
-      $("generateBtn").disabled = false;
+      stopLoadingTracker();
+      setButtonLoading($("generateBtn"), false);
+      setRefineMode(state.refineParent);
     }
   };
 
@@ -999,8 +1144,12 @@ async function init() {
       showStatus(statusEl, `Invalid Spec JSON: ${e.message}`, "err");
       return;
     }
-    $("rerenderBtn").disabled = true;
-    showStatus(statusEl, "Re-rendering HTML / PNG / SVG / MD from edited Spec JSON...", "info");
+    hideStatus(statusEl);
+    setButtonLoading($("rerenderBtn"), true, "Re-rendering…");
+    startLoadingTracker({
+      title: "Re-rendering HTML, PNG, SVG & Markdown from edited Spec JSON…",
+      mode: "rerender",
+    });
     try {
       const res = await fetch("/api/rerender", {
         method: "POST",
@@ -1018,7 +1167,8 @@ async function init() {
     } catch (e) {
       showStatus(statusEl, e.message, "err");
     } finally {
-      $("rerenderBtn").disabled = false;
+      stopLoadingTracker();
+      setButtonLoading($("rerenderBtn"), false);
     }
   };
 
