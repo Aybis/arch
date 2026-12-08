@@ -2957,3 +2957,142 @@ html {
   font-size: 13px;
   font-weight: 500;
 }
+
+
+/* ==========================================================================
+   Fixed Viewport App Shell (outer page locked; only sidebar & chat scroll)
+   ========================================================================== */
+html,
+body {
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+.site-header {
+  flex-shrink: 0;
+}
+
+.workspace-shell {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-stage {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-grid {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+/* Sidebar: scrolls smoothly from top to bottom without clipping Model & API */
+.workspace-grid .sidebar-col {
+  position: static;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+.workspace-grid .sidebar-col > * {
+  flex-shrink: 0;
+}
+
+.history-list {
+  max-height: 44vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.provider-drawer {
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+/* Right Chat Column: scrollable content viewport + docked bottom chat bar */
+.chat-main {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.chat-scroll-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 6px 14px 2px;
+  scrollbar-width: thin;
+}
+
+.pending-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pending-turn .chat-loading-bubble {
+  flex: 1;
+  max-width: 880px;
+}
+
+/* Non-blocking floating status pill on results panel while AI updates */
+.results-loading-overlay {
+  inset: 14px 14px auto auto;
+  background: transparent;
+  backdrop-filter: none;
+  pointer-events: none;
+  display: block;
+}
+
+.chat-composer-dock {
+  position: static;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 2px 6px 2px 0;
+  background: transparent;
+}
+
+@media (max-width: 1024px) {
+  html,
+  body {
+    height: auto;
+    overflow: auto;
+  }
+  .workspace-shell,
+  .workspace-stage,
+  .workspace-grid,
+  .chat-main,
+  .chat-scroll-viewport {
+    height: auto;
+    overflow: visible;
+  }
+}

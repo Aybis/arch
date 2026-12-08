@@ -346,18 +346,49 @@ function setLoadingStep(activeStep) {
   else sub.textContent = "Rendering PNG (light/dark), vector SVG, HTML & Markdown…";
 }
 
-function startLoadingTracker({ title, mode = "generate", abortController = null }) {
+function scrollContainerTo(container, target) {
+  if (!container || !target) return;
+  const cRect = container.getBoundingClientRect();
+  const tRect = target.getBoundingClientRect();
+  const nextTop = container.scrollTop + (tRect.top - cRect.top) - 8;
+  container.scrollTo({ top: Math.max(0, nextTop), behavior: "smooth" });
+}
+
+function startLoadingTracker({ title, mode = "generate", abortController = null, userPrompt = "" }) {
   stopLoadingTracker();
+  const pendingWrap = $("pendingTurn");
+  const pendingUserRow = $("pendingUserRow");
+  const pendingUserBubble = $("pendingUserBubble");
   const panel = $("loadingPanel");
   const timerEl = $("loadingTimer");
   const cancelBtn = $("cancelGenerateBtn");
   const overlay = $("resultsLoadingOverlay");
   const resultsSec = $("resultsSection");
+  const hero = $("welcomeHero");
 
   state.activeAbortController = abortController;
   $("loadingTitle").textContent = title;
   timerEl.textContent = "0.0s";
+
+  if (hero && !hero.classList.contains("hidden")) {
+    hero.classList.add("hidden");
+    state.restoreHeroOnStop = true;
+  } else {
+    state.restoreHeroOnStop = false;
+  }
+
+  if (pendingUserRow && pendingUserBubble) {
+    const cleanPrompt = (userPrompt || "").trim();
+    if (cleanPrompt) {
+      pendingUserBubble.textContent = cleanPrompt;
+      pendingUserRow.classList.remove("hidden");
+    } else {
+      pendingUserRow.classList.add("hidden");
+    }
+  }
+  if (pendingWrap) pendingWrap.classList.remove("hidden");
   panel.classList.remove("hidden");
+  requestAnimationFrame(() => scrollContainerTo($("chatScrollViewport"), pendingWrap || panel));
 
   if (cancelBtn) {
     cancelBtn.classList.toggle("hidden", !abortController);
@@ -400,6 +431,14 @@ function stopLoadingTracker() {
   state.activeAbortController = null;
   const panel = $("loadingPanel");
   if (panel) panel.classList.add("hidden");
+  const pendingWrap = $("pendingTurn");
+  if (pendingWrap) pendingWrap.classList.add("hidden");
+  const pendingUserRow = $("pendingUserRow");
+  if (pendingUserRow) pendingUserRow.classList.add("hidden");
+  if (state.restoreHeroOnStop && !state.currentRecord && $("welcomeHero")) {
+    $("welcomeHero").classList.remove("hidden");
+  }
+  state.restoreHeroOnStop = false;
   const overlay = $("resultsLoadingOverlay");
   if (overlay) overlay.classList.add("hidden");
 }
@@ -1162,6 +1201,8 @@ async function loadComparison(baseId, targetId) {
 
     if (
       state.currentRecord &&
+      state.currentRecord.parent_id &&
+      baseId === state.currentRecord.parent_id &&
       targetId === state.currentRecord.id &&
       $("diffSummaryCard").classList.contains("hidden") &&
       data.diff
@@ -1174,56 +1215,47 @@ async function loadComparison(baseId, targetId) {
   }
 }
 
-async function populateCompareSelectors(rec, items) {
+function populateCompareSelectors(rec, items) {
   const emptyNote = $("compareEmptyNote");
   const content = $("compareContent");
   const baseSel = $("compareBaseSelect");
   const targetSel = $("compareTargetSelect");
+  const compareTab = document.querySelector('.tab[data-tab="compare"]');
 
-  let others = [];
-  try {
-    const r = await fetch("/api/generations");
-    if (r.ok) {
-      const all = (await r.json()).items || [];
-      const ids = new Set((items || []).map((i) => i.id));
-      others = all.filter((g) => !ids.has(g.id));
-    }
-  } catch {
-    others = [];
-  }
   const lineage = items || [];
-  if (lineage.length + others.length < 2) {
+  if (lineage.length < 2) {
+    if (compareTab) {
+      if (compareTab.classList.contains("active")) {
+        activateOutputTab("html");
+      }
+      compareTab.classList.add("hidden");
+    }
+    baseSel.innerHTML = "";
+    targetSel.innerHTML = "";
     emptyNote.classList.remove("hidden");
     content.classList.add("hidden");
     return;
   }
+
+  if (compareTab) compareTab.classList.remove("hidden");
   emptyNote.classList.add("hidden");
   content.classList.remove("hidden");
 
   const fill = (sel) => {
     sel.innerHTML = "";
-    const addGroup = (label, list) => {
-      if (!list.length) return;
-      const og = document.createElement("optgroup");
-      og.label = label;
-      for (const item of list) {
-        const opt = document.createElement("option");
-        opt.value = item.id;
-        opt.textContent = `v${item.version || 1} — ${item.title}`;
-        og.appendChild(opt);
-      }
-      sel.appendChild(og);
-    };
-    addGroup("This version history", lineage);
-    addGroup("Other diagrams", others);
+    for (const item of lineage) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = `v${item.version || 1} — ${item.title}`;
+      sel.appendChild(opt);
+    }
   };
   fill(baseSel);
   fill(targetSel);
 
-  const pool = [...lineage, ...others];
   const defaultBase =
-    (rec.parent_id && pool.some((i) => i.id === rec.parent_id) && rec.parent_id) ||
-    (pool.find((i) => i.id !== rec.id) || pool[0]).id;
+    (rec.parent_id && lineage.some((i) => i.id === rec.parent_id) && rec.parent_id) ||
+    (lineage.find((i) => i.id !== rec.id) || lineage[0]).id;
   baseSel.value = defaultBase;
   targetSel.value = rec.id;
 
@@ -1406,7 +1438,7 @@ function renderChatThread(rec, lineageItems) {
           await loadComparison(prevItem.id, item.id);
         }
         activateOutputTab("compare");
-        $("resultsSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+        scrollContainerTo($("chatScrollViewport"), $("resultsSection"));
       };
       actions.appendChild(cmpBtn);
     }
@@ -2169,6 +2201,7 @@ async function init() {
       title: actionLabel,
       mode: "generate",
       abortController: abortCtrl,
+      userPrompt: promptVal,
     });
     try {
       const payload = {
@@ -2350,17 +2383,25 @@ async function init() {
       applySidebar(false, true);
       const target = $(b.dataset.railTarget);
       if (target && target.tagName === "DETAILS") target.open = true;
-      setTimeout(() => target && target.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
+      setTimeout(() => scrollContainerTo($("sidebar"), target), 50);
     };
   });
+  const provDrawer = $("providerSection");
+  if (provDrawer && provDrawer.tagName === "DETAILS") {
+    provDrawer.addEventListener("toggle", () => {
+      if (provDrawer.open) {
+        setTimeout(() => scrollContainerTo($("sidebar"), provDrawer), 40);
+      }
+    });
+  }
   if ($("composerModelBtn")) {
     $("composerModelBtn").onclick = () => {
       applySidebar(false, true);
       const prov = $("providerSection");
       if (prov && prov.tagName === "DETAILS") prov.open = true;
       setTimeout(() => {
-        if (prov) prov.scrollIntoView({ block: "start", behavior: "smooth" });
-        if ($("modelInput")) $("modelInput").focus();
+        scrollContainerTo($("sidebar"), prov);
+        if ($("modelInput")) $("modelInput").focus({ preventScroll: true });
       }, 60);
     };
   }
@@ -2387,6 +2428,7 @@ async function init() {
       title: `Regenerating v${rec.version || 1} as v${(rec.version || 1) + 1} (${cfg.model})…`,
       mode: "generate",
       abortController: abortCtrl,
+      userPrompt: $("promptInput").value.trim() || `↻ Regenerate: ${rec.prompt || rec.title}`,
     });
     try {
       const payload = {
