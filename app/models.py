@@ -132,6 +132,24 @@ class GenerationFile(BaseModel):
     download_url: str
 
 
+class VersionDiff(BaseModel):
+    from_id: str
+    from_version: int
+    to_id: str
+    to_version: int
+    headline: str
+    nodes_added: list[str] = Field(default_factory=list)
+    nodes_removed: list[str] = Field(default_factory=list)
+    nodes_modified: list[str] = Field(default_factory=list)
+    groups_added: list[str] = Field(default_factory=list)
+    groups_removed: list[str] = Field(default_factory=list)
+    groups_modified: list[str] = Field(default_factory=list)
+    edges_added: list[str] = Field(default_factory=list)
+    edges_removed: list[str] = Field(default_factory=list)
+    edges_modified: list[str] = Field(default_factory=list)
+    metadata_changes: list[str] = Field(default_factory=list)
+
+
 class GenerationRecord(BaseModel):
     id: str
     created_at: str
@@ -145,6 +163,7 @@ class GenerationRecord(BaseModel):
     version: int = 1
     conversation_history: list[RevisionEntry] = Field(default_factory=list)
     reference_images: list[SavedReference] = Field(default_factory=list)
+    diff_from_parent: VersionDiff | None = None
     warnings: list[str] = Field(default_factory=list)
     files: list[GenerationFile] = Field(default_factory=list)
     bundle_zip_url: str

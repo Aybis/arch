@@ -302,6 +302,17 @@
               </details>
             </div>
 
+            <div id="diffSummaryCard" class="diff-summary-card hidden">
+              <div class="diff-summary-head">
+                <div class="diff-summary-title">
+                  <span id="diffVersionPair" class="pill pill-ink">v1 &rarr; v2</span>
+                  <span id="diffHeadline" class="diff-headline"></span>
+                </div>
+                <button id="jumpCompareBtn" class="btn btn-secondary btn-compact" type="button">Compare side-by-side</button>
+              </div>
+              <div id="diffBadgesList" class="diff-badges-list"></div>
+            </div>
+
             <div id="warningsBanner" class="warning-banner hidden"></div>
 
             <div class="tabs-bar">
@@ -309,6 +320,7 @@
                 <button class="tab active" data-tab="html" type="button">HTML</button>
                 <button class="tab" data-tab="png" type="button">PNG</button>
                 <button class="tab" data-tab="svg" type="button">SVG</button>
+                <button class="tab" data-tab="compare" type="button">Compare</button>
                 <button class="tab" data-tab="md" type="button">Markdown</button>
                 <button class="tab" data-tab="json" type="button">Spec JSON</button>
               </div>
@@ -351,6 +363,57 @@
                   <div class="preview-label">diagram-dark.svg (Dark)</div>
                   <div id="svgDarkContainer" class="svg-container"></div>
                 </div>
+              </div>
+            </div>
+
+            <div class="tab-pane" id="tab-compare">
+              <div id="compareEmptyNote" class="empty-note hidden">
+                Generate a refinement (or re-render an edited spec) to compare versions side-by-side.
+              </div>
+              <div id="compareContent" class="hidden">
+                <div class="compare-toolbar">
+                  <div class="compare-selectors">
+                    <div class="compare-select-group">
+                      <label for="compareBaseSelect">Before</label>
+                      <select id="compareBaseSelect"></select>
+                    </div>
+                    <span class="compare-arrow" aria-hidden="true">&rarr;</span>
+                    <div class="compare-select-group">
+                      <label for="compareTargetSelect">After</label>
+                      <select id="compareTargetSelect"></select>
+                    </div>
+                  </div>
+                  <div class="segmented segmented-2 compare-theme-seg" role="group" aria-label="Compare theme">
+                    <button type="button" class="seg-btn compare-theme-btn active" data-theme="light">Light</button>
+                    <button type="button" class="seg-btn compare-theme-btn" data-theme="dark">Dark</button>
+                  </div>
+                </div>
+
+                <div class="compare-grid">
+                  <div class="compare-card">
+                    <div class="compare-card-head">
+                      <span class="pill" id="compareBaseBadge">v1</span>
+                      <span class="compare-card-title" id="compareBaseTitle">Before</span>
+                    </div>
+                    <div class="compare-card-prompt" id="compareBasePrompt"></div>
+                    <a id="compareBaseLink" href="#" target="_blank" rel="noopener" title="Open full image in new tab">
+                      <img id="compareBaseImg" alt="Before diagram version" />
+                    </a>
+                  </div>
+
+                  <div class="compare-card">
+                    <div class="compare-card-head">
+                      <span class="pill pill-ink" id="compareTargetBadge">v2</span>
+                      <span class="compare-card-title" id="compareTargetTitle">After</span>
+                    </div>
+                    <div class="compare-card-prompt" id="compareTargetPrompt"></div>
+                    <a id="compareTargetLink" href="#" target="_blank" rel="noopener" title="Open full image in new tab">
+                      <img id="compareTargetImg" alt="After diagram version" />
+                    </a>
+                  </div>
+                </div>
+
+                <div id="compareDiffDetail" class="diff-summary-card compare-diff-detail hidden"></div>
               </div>
             </div>
 

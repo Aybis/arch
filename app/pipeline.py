@@ -14,6 +14,7 @@ from pathlib import Path
 
 from app.builder import build_self_contained_html
 from app.config import OUTPUTS_DIR
+from app.diff_utils import compute_spec_diff
 from app.icons import resolve_icons
 from app.layout import render_draft_html
 from app.llm_client import generate_diagram_spec
@@ -27,6 +28,7 @@ from app.models import (
     RerenderRequest,
     RevisionEntry,
     SavedReference,
+    VersionDiff,
 )
 from app.renderer import render_all_visuals
 
@@ -126,6 +128,8 @@ async def materialize_spec(
     version: int = 1,
     prior_history: list[RevisionEntry] | None = None,
     reference_images: list[ReferenceImage] | None = None,
+    parent_spec: DiagramSpec | None = None,
+    parent_version: int | None = None,
 ) -> GenerationRecord:
     """Resolve icons, build HTML, render PNGs & SVGs, write Markdown & metadata."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -165,6 +169,17 @@ async def materialize_spec(
             reference_names=[r.name for r in saved_refs],
         ),
     ]
+    diff_from_parent: VersionDiff | None = None
+    if parent_spec is not None and parent_id:
+        diff_from_parent = compute_spec_diff(
+            parent_spec,
+            spec,
+            from_id=parent_id,
+            from_version=parent_version or max(1, version - 1),
+            to_id=gen_id,
+            to_version=version,
+        )
+
     meta_record = {
         "id": gen_id,
         "created_at": created_at,
@@ -178,6 +193,7 @@ async def materialize_spec(
         "version": version,
         "conversation_history": [entry.model_dump() for entry in conversation_history],
         "reference_images": [r.model_dump() for r in saved_refs],
+        "diff_from_parent": diff_from_parent.model_dump() if diff_from_parent else None,
         "warnings": warnings,
         "render": render_stats,
     }
@@ -202,6 +218,7 @@ async def materialize_spec(
         version=version,
         conversation_history=conversation_history,
         reference_images=saved_refs,
+        diff_from_parent=diff_from_parent,
         warnings=warnings,
         files=_build_file_list(gen_id, out_dir),
         bundle_zip_url=f"/api/generations/{gen_id}/bundle.zip",
@@ -215,6 +232,7 @@ async def run_generation(req: GenerateRequest) -> GenerationRecord:
     parent_id: str | None = None
     root_id: str | None = None
     version = 1
+    parent_version: int | None = None
     prior_history: list[RevisionEntry] = []
     parent_spec: DiagramSpec | None = None
 
@@ -222,6 +240,7 @@ async def run_generation(req: GenerateRequest) -> GenerationRecord:
         parent = get_generation(req.parent_generation_id)
         parent_id = parent.id
         root_id = parent.root_id or parent.id
+        parent_version = parent.version
         version = parent.version + 1
         prior_history = list(parent.conversation_history)
         if not prior_history and parent.prompt:
@@ -265,6 +284,8 @@ async def run_generation(req: GenerateRequest) -> GenerationRecord:
         version=version,
         prior_history=prior_history,
         reference_images=req.reference_images,
+        parent_spec=parent_spec,
+        parent_version=parent_version,
     )
 
 
@@ -273,15 +294,19 @@ async def run_rerender(req: RerenderRequest) -> GenerationRecord:
     parent_id: str | None = None
     root_id: str | None = None
     version = 1
+    parent_version: int | None = None
     prior_history: list[RevisionEntry] = []
+    parent_spec: DiagramSpec | None = None
 
     if req.source_generation_id:
         try:
             parent = get_generation(req.source_generation_id)
             parent_id = parent.id
             root_id = parent.root_id or parent.id
+            parent_version = parent.version
             version = parent.version + 1
             prior_history = list(parent.conversation_history)
+            parent_spec = parent.spec
         except FileNotFoundError:
             pass
 
@@ -302,6 +327,8 @@ async def run_rerender(req: RerenderRequest) -> GenerationRecord:
         root_id=root_id,
         version=version,
         prior_history=prior_history,
+        parent_spec=parent_spec,
+        parent_version=parent_version,
     )
 
 
@@ -375,6 +402,32 @@ def get_generation(gen_id: str) -> GenerationRecord:
 
     raw_refs = meta.get("reference_images") or []
     saved_refs = [SavedReference.model_validate(item) for item in raw_refs]
+    parent_id = meta.get("parent_id")
+    raw_diff = meta.get("diff_from_parent")
+    diff_from_parent = VersionDiff.model_validate(raw_diff) if raw_diff else None
+    if diff_from_parent is None and parent_id:
+        try:
+            parent_dir = _validate_gen_id(str(parent_id))
+            parent_spec_path = parent_dir / "spec.json"
+            parent_meta_path = parent_dir / "metadata.json"
+            if parent_spec_path.is_file():
+                parent_spec = DiagramSpec.model_validate_json(
+                    parent_spec_path.read_text(encoding="utf-8")
+                )
+                parent_version = max(1, eff_version - 1)
+                if parent_meta_path.is_file():
+                    p_meta = json.loads(parent_meta_path.read_text(encoding="utf-8"))
+                    parent_version = int(p_meta.get("version", parent_version) or parent_version)
+                diff_from_parent = compute_spec_diff(
+                    parent_spec,
+                    spec,
+                    from_id=str(parent_id),
+                    from_version=parent_version,
+                    to_id=eff_id,
+                    to_version=eff_version,
+                )
+        except Exception:
+            pass
 
     return GenerationRecord(
         id=eff_id,
@@ -389,12 +442,48 @@ def get_generation(gen_id: str) -> GenerationRecord:
         version=eff_version,
         conversation_history=history,
         reference_images=saved_refs,
+        diff_from_parent=diff_from_parent,
         warnings=meta.get("warnings", []),
         files=_build_file_list(gen_id, gen_dir),
         bundle_zip_url=f"/api/generations/{gen_id}/bundle.zip",
         markdown=md_text,
         spec=spec,
     )
+
+
+def compare_generations(base_id: str, target_id: str) -> dict:
+    """Return comparison payload (PNG/SVG URLs + VersionDiff) for any two generations."""
+    base_rec = get_generation(base_id)
+    target_rec = get_generation(target_id)
+    diff = compute_spec_diff(
+        base_rec.spec,
+        target_rec.spec,
+        from_id=base_rec.id,
+        from_version=base_rec.version,
+        to_id=target_rec.id,
+        to_version=target_rec.version,
+    )
+
+    def _side_info(rec: GenerationRecord) -> dict:
+        return {
+            "id": rec.id,
+            "version": rec.version,
+            "title": rec.title,
+            "prompt": rec.prompt,
+            "created_at": rec.created_at,
+            "model": rec.model,
+            "provider_format": rec.provider_format,
+            "png_light_url": f"/api/generations/{rec.id}/files/diagram.png",
+            "png_dark_url": f"/api/generations/{rec.id}/files/diagram-dark.png",
+            "svg_light_url": f"/api/generations/{rec.id}/files/diagram.svg",
+            "svg_dark_url": f"/api/generations/{rec.id}/files/diagram-dark.svg",
+        }
+
+    return {
+        "base": _side_info(base_rec),
+        "target": _side_info(target_rec),
+        "diff": diff.model_dump(),
+    }
 
 
 def get_generation_lineage(gen_id: str) -> tuple[str, list[dict]]:

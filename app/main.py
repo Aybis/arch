@@ -10,6 +10,7 @@ from app.llm_client import LLMError, test_llm_connection
 from app.models import GenerateRequest, GenerationRecord, RerenderRequest, TestLLMRequest
 from app.pipeline import (
     build_zip_bytes,
+    compare_generations,
     delete_generation,
     get_generation,
     get_generation_file,
@@ -93,6 +94,17 @@ async def rerender(req: RerenderRequest):
 @app.get("/api/generations")
 async def get_generations():
     return {"items": list_generations()}
+
+
+@app.get("/api/generations/compare")
+async def compare_generations_endpoint(
+    base: str = Query(..., min_length=1),
+    target: str = Query(..., min_length=1),
+):
+    try:
+        return compare_generations(base, target)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/generations/{gen_id}", response_model=GenerationRecord)

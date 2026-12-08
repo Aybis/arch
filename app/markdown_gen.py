@@ -119,6 +119,32 @@ def generate_markdown(spec: DiagramSpec, meta: dict, manifest: dict) -> str:
             )
         lines.append("")
 
+    diff_data = meta.get("diff_from_parent")
+    if isinstance(diff_data, dict):
+        from_v = diff_data.get("from_version", "?")
+        headline = diff_data.get("headline", "")
+        lines.extend([f"## Changes from v{from_v}", ""])
+        if headline:
+            lines.append(f"**Summary:** {headline}")
+            lines.append("")
+        diff_sections = (
+            ("nodes_added", "Added components"),
+            ("nodes_removed", "Removed components"),
+            ("nodes_modified", "Updated components"),
+            ("groups_added", "Added groups"),
+            ("groups_removed", "Removed groups"),
+            ("groups_modified", "Updated groups"),
+            ("edges_added", "Added connections"),
+            ("edges_removed", "Removed connections"),
+            ("edges_modified", "Updated connections"),
+            ("metadata_changes", "Metadata changes"),
+        )
+        for field, label in diff_sections:
+            vals = diff_data.get(field) or []
+            if vals:
+                lines.append(f"- **{label}:** " + "; ".join(_esc_md(str(v)) for v in vals))
+        lines.append("")
+
     if len(history) > 1:
         lines.extend(["## Revision History", ""])
         for entry in history:

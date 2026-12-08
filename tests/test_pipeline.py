@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.diff_utils import compute_spec_diff
 from app.llm_client import (
     LLMError,
     build_anthropic_request,
@@ -451,7 +452,21 @@ def test_iterative_refine_and_lineage_api(tmp_path: Path, monkeypatch):
         assert d2["root_id"] == d1["id"]
         assert len(d2["conversation_history"]) == 2
         assert "Revision History" in d2["markdown"]
+        assert "Changes from v1" in d2["markdown"]
+        assert d2["diff_from_parent"] is not None
+        assert "Async Worker (queue consumer)" in d2["diff_from_parent"]["nodes_added"]
         assert len(d2["files"]) == 7
+
+        # Compare v1 vs v2 endpoint
+        cmp_resp = client.get(f"/api/generations/compare?base={d1['id']}&target={d2['id']}")
+        assert cmp_resp.status_code == 200, cmp_resp.text
+        cmp_data = cmp_resp.json()
+        assert cmp_data["base"]["version"] == 1
+        assert cmp_data["target"]["version"] == 2
+        assert cmp_data["base"]["png_light_url"].endswith("/diagram.png")
+        assert cmp_data["target"]["png_dark_url"].endswith("/diagram-dark.png")
+        assert "+1 node" in cmp_data["diff"]["headline"]
+        assert "+1 edge" in cmp_data["diff"]["headline"]
 
         # 3. Check lineage endpoint
         lin_resp = client.get(f"/api/generations/{d2['id']}/lineage")
@@ -636,3 +651,128 @@ def test_dynamic_env_reload(tmp_path: Path, monkeypatch):
     assert d2["base_url"] == "https://updated-proxy.example/v1"
     assert d2["model"] == "gpt-updated"
     assert app_config.resolve_api_key("", use_server_key=True) == "env-secret-456"
+
+
+def test_compute_spec_diff():
+    base = DiagramSpec.model_validate(SAMPLE_SPEC_DICT)
+    mod_dict = json.loads(json.dumps(SAMPLE_SPEC_DICT))
+    mod_dict["title"] = "Updated Microservice Stack"
+    # Modify a node role, remove cache, add worker, add edge
+    mod_dict["nodes"][2]["role"] = "fastapi server"
+    mod_dict["nodes"] = [n for n in mod_dict["nodes"] if n["id"] != "cache"]
+    mod_dict["nodes"].append(
+        {
+            "id": "worker",
+            "name": "Queue Worker",
+            "role": "sqs consumer",
+            "icon": "ec2",
+            "group_id": "app_tier",
+            "row": 1,
+            "col": 1,
+        }
+    )
+    mod_dict["edges"] = [e for e in mod_dict["edges"] if e["to"] != "cache"]
+    mod_dict["edges"].append(
+        {"from": "service", "to": "worker", "label": "SQS", "kind": "dev", "dashed": True}
+    )
+    target = DiagramSpec.model_validate(mod_dict)
+
+    diff = compute_spec_diff(
+        base, target, from_id="v1_id", from_version=1, to_id="v2_id", to_version=2
+    )
+    assert diff.nodes_added == ["Queue Worker (sqs consumer)"]
+    assert diff.nodes_removed == ["Session Cache (redis memory)"]
+    assert any("Core API" in x and "fastapi server" in x for x in diff.nodes_modified)
+    assert len(diff.edges_added) == 1
+    assert len(diff.edges_removed) == 1
+    assert any("Title:" in x for x in diff.metadata_changes)
+    assert "+1 node" in diff.headline
+    assert "-1 node" in diff.headline
+
+
+def test_legacy_v2_backfills_diff_from_parent(tmp_path: Path, monkeypatch):
+    from app import pipeline as pl
+
+    monkeypatch.setattr(pl, "OUTPUTS_DIR", tmp_path)
+
+    v1_dir = tmp_path / "gen_v1"
+    v2_dir = tmp_path / "gen_v2"
+    v1_dir.mkdir(parents=True)
+    v2_dir.mkdir(parents=True)
+
+    v1_spec = DiagramSpec.model_validate(SAMPLE_SPEC_DICT)
+    v2_dict = json.loads(json.dumps(SAMPLE_SPEC_DICT))
+    v2_dict["nodes"].append(
+        {
+            "id": "mq",
+            "name": "RabbitMQ",
+            "role": "broker",
+            "icon": "ec2",
+            "group_id": "app_tier",
+            "row": 2,
+            "col": 2,
+        }
+    )
+    v2_spec = DiagramSpec.model_validate(v2_dict)
+
+    (v1_dir / "spec.json").write_text(v1_spec.model_dump_json(indent=2), encoding="utf-8")
+    (v1_dir / "metadata.json").write_text(
+        json.dumps({"id": "gen_v1", "version": 1, "title": v1_spec.title}), encoding="utf-8"
+    )
+    (v2_dir / "spec.json").write_text(v2_spec.model_dump_json(indent=2), encoding="utf-8")
+    # Legacy v2 metadata without diff_from_parent
+    (v2_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "id": "gen_v2",
+                "parent_id": "gen_v1",
+                "root_id": "gen_v1",
+                "version": 2,
+                "title": v2_spec.title,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rec = pl.get_generation("gen_v2")
+    assert rec.diff_from_parent is not None
+    assert rec.diff_from_parent.from_version == 1
+    assert rec.diff_from_parent.to_version == 2
+    assert "+1 node" in rec.diff_from_parent.headline
+
+
+def test_layout_horizontal_groups_and_bidirectional_edge_labels():
+    from app.layout import _route_edge, compute_layout
+    from app.models import EdgeSpec, GroupSpec, NodeSpec
+
+    spec = DiagramSpec(
+        title="Side Group & Bidirectional Test",
+        groups=[
+            GroupSpec(id="clients", label="Client Apps", style="gb", parent_id=None),
+            GroupSpec(id="aws", label="AWS Cloud", style="aws", parent_id=None),
+            GroupSpec(id="rate", label="NEW", style="aws private", parent_id="aws"),
+        ],
+        nodes=[
+            NodeSpec(id="fif", name="FIF", role="1K", icon="building", group_id="clients", row=0, col=0),
+            NodeSpec(id="acc", name="ACC", role="1K", icon="building", group_id="clients", row=1, col=0),
+            NodeSpec(id="osp", name="OSP", role="2K", icon="building", group_id="clients", row=2, col=0),
+            NodeSpec(id="rl", name="Rate Limiter", role="80 mps", icon="gauge", group_id="rate", row=1, col=1),
+            NodeSpec(id="apigw", name="API Gateway", role="gw", icon="apigw", group_id="aws", row=1, col=2),
+        ],
+        edges=[
+            EdgeSpec(**{"from": "rl", "to": "apigw", "label": "<=80 mps", "kind": "primary"}),
+            EdgeSpec(**{"from": "apigw", "to": "rl", "label": "response", "kind": "internal", "dashed": True}),
+        ],
+    )
+    placed_nodes, groups, _, _ = compute_layout(spec)
+    boxes = {g.spec.id: g for g in groups}
+    assert boxes["clients"].x + boxes["clients"].w <= boxes["aws"].x
+
+    _, lbl1, _ = _route_edge(
+        spec.edges[0], placed_nodes["rl"], placed_nodes["apigw"], placed_nodes, 0, 0, 2
+    )
+    _, lbl2, _ = _route_edge(
+        spec.edges[1], placed_nodes["apigw"], placed_nodes["rl"], placed_nodes, 1, 1, 2
+    )
+    assert lbl1 is not None and lbl2 is not None
+    assert abs(lbl1[1] - lbl2[1]) >= 20

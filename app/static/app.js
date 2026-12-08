@@ -49,6 +49,7 @@ const state = {
   refineParent: null,
   lineageItems: [],
   referenceImages: [],
+  compareTheme: "light",
   previewDark: false,
   mdRawMode: false,
   svgLightText: "",
@@ -487,6 +488,151 @@ async function openGenerationById(genId) {
   }
 }
 
+function buildDiffItems(diff) {
+  if (!diff) return [];
+  const items = [];
+  for (const x of diff.nodes_added || []) items.push({ kind: "add", text: `+ Node: ${x}` });
+  for (const x of diff.nodes_removed || []) items.push({ kind: "del", text: `- Node: ${x}` });
+  for (const x of diff.nodes_modified || []) items.push({ kind: "mod", text: `~ Node: ${x}` });
+  for (const x of diff.groups_added || []) items.push({ kind: "add", text: `+ Group: ${x}` });
+  for (const x of diff.groups_removed || []) items.push({ kind: "del", text: `- Group: ${x}` });
+  for (const x of diff.groups_modified || []) items.push({ kind: "mod", text: `~ Group: ${x}` });
+  for (const x of diff.edges_added || []) items.push({ kind: "add", text: `+ Edge: ${x}` });
+  for (const x of diff.edges_removed || []) items.push({ kind: "del", text: `- Edge: ${x}` });
+  for (const x of diff.edges_modified || []) items.push({ kind: "mod", text: `~ Edge: ${x}` });
+  for (const x of diff.metadata_changes || []) items.push({ kind: "mod", text: `~ ${x}` });
+  return items;
+}
+
+function renderDiffBadges(container, diff) {
+  container.innerHTML = "";
+  const items = buildDiffItems(diff);
+  if (items.length === 0) return;
+  for (const it of items) {
+    const span = document.createElement("span");
+    span.className = `diff-pill diff-pill-${it.kind}`;
+    span.textContent = it.text;
+    container.appendChild(span);
+  }
+}
+
+function renderDiffSummaryCard(rec) {
+  const card = $("diffSummaryCard");
+  const diff = rec.diff_from_parent;
+  if (!diff) {
+    card.classList.add("hidden");
+    return;
+  }
+  card.classList.remove("hidden");
+  $("diffVersionPair").textContent = `v${diff.from_version} → v${diff.to_version}`;
+  $("diffHeadline").textContent = diff.headline || "Updated diagram";
+  renderDiffBadges($("diffBadgesList"), diff);
+}
+
+function activateOutputTab(tabName) {
+  document.querySelectorAll(".tab").forEach((t) => {
+    t.classList.toggle("active", t.dataset.tab === tabName);
+  });
+  document.querySelectorAll(".tab-pane").forEach((p) => {
+    p.classList.toggle("active", p.id === `tab-${tabName}`);
+  });
+}
+
+async function loadComparison(baseId, targetId) {
+  const detailEl = $("compareDiffDetail");
+  if (!baseId || !targetId) return;
+  try {
+    const res = await fetch(
+      `/api/generations/compare?base=${encodeURIComponent(baseId)}&target=${encodeURIComponent(targetId)}`
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    const isDark = state.compareTheme === "dark";
+    const ts = Date.now();
+
+    $("compareBaseBadge").textContent = `v${data.base.version}`;
+    $("compareBaseTitle").textContent = data.base.title;
+    $("compareBasePrompt").textContent = data.base.prompt || "";
+    const baseImgUrl = (isDark ? data.base.png_dark_url : data.base.png_light_url) + `?t=${ts}`;
+    $("compareBaseImg").src = baseImgUrl;
+    $("compareBaseLink").href = isDark ? data.base.png_dark_url : data.base.png_light_url;
+
+    $("compareTargetBadge").textContent = `v${data.target.version}`;
+    $("compareTargetTitle").textContent = data.target.title;
+    $("compareTargetPrompt").textContent = data.target.prompt || "";
+    const targetImgUrl = (isDark ? data.target.png_dark_url : data.target.png_light_url) + `?t=${ts}`;
+    $("compareTargetImg").src = targetImgUrl;
+    $("compareTargetLink").href = isDark ? data.target.png_dark_url : data.target.png_light_url;
+
+    detailEl.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "diff-summary-head";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "diff-summary-title";
+    const pairPill = document.createElement("span");
+    pairPill.className = "pill pill-ink";
+    pairPill.textContent = `v${data.diff.from_version} → v${data.diff.to_version}`;
+    const hText = document.createElement("span");
+    hText.className = "diff-headline";
+    hText.textContent = data.diff.headline;
+    titleWrap.append(pairPill, hText);
+    head.appendChild(titleWrap);
+
+    const badges = document.createElement("div");
+    badges.className = "diff-badges-list";
+    renderDiffBadges(badges, data.diff);
+    detailEl.append(head);
+    if (badges.childElementCount > 0) detailEl.append(badges);
+    detailEl.classList.remove("hidden");
+
+    if (
+      state.currentRecord &&
+      targetId === state.currentRecord.id &&
+      $("diffSummaryCard").classList.contains("hidden") &&
+      data.diff
+    ) {
+      renderDiffSummaryCard({ ...state.currentRecord, diff_from_parent: data.diff });
+    }
+  } catch {
+    // ignore compare load errors
+  }
+}
+
+function populateCompareSelectors(rec, items) {
+  const emptyNote = $("compareEmptyNote");
+  const content = $("compareContent");
+  const baseSel = $("compareBaseSelect");
+  const targetSel = $("compareTargetSelect");
+
+  if (!items || items.length < 2) {
+    emptyNote.classList.remove("hidden");
+    content.classList.add("hidden");
+    return;
+  }
+  emptyNote.classList.add("hidden");
+  content.classList.remove("hidden");
+
+  baseSel.innerHTML = "";
+  targetSel.innerHTML = "";
+  for (const item of items) {
+    const label = `v${item.version} — ${item.title}`;
+    const opt1 = document.createElement("option");
+    opt1.value = item.id;
+    opt1.textContent = label;
+    const opt2 = opt1.cloneNode(true);
+    baseSel.appendChild(opt1);
+    targetSel.appendChild(opt2);
+  }
+
+  const defaultBase =
+    (rec.parent_id && items.some((i) => i.id === rec.parent_id) && rec.parent_id) ||
+    items[0].id;
+  baseSel.value = defaultBase;
+  targetSel.value = rec.id;
+
+  loadComparison(baseSel.value, targetSel.value);
+}
+
 async function loadLineage(rec) {
   const bar = $("lineageBar");
   const chips = $("lineageChips");
@@ -499,11 +645,13 @@ async function loadLineage(rec) {
     const res = await fetch(`/api/generations/${encodeURIComponent(rec.id)}/lineage`);
     if (!res.ok) {
       bar.classList.add("hidden");
+      populateCompareSelectors(rec, []);
       return;
     }
     const data = await res.json();
     const items = data.items || [];
     state.lineageItems = items;
+    populateCompareSelectors(rec, items);
     if (items.length <= 1) {
       bar.classList.add("hidden");
       return;
@@ -734,6 +882,7 @@ async function displayRecord(rec) {
   $("resultTitle").textContent = rec.title;
   $("resultMeta").textContent = `v${rec.version || 1} · ${rec.provider_format} · ${rec.model} · ${rec.id}`;
   setRefineMode(rec);
+  renderDiffSummaryCard(rec);
   renderMemoryTrail(rec);
   loadLineage(rec);
 
@@ -1184,11 +1333,26 @@ async function init() {
   };
 
   document.querySelectorAll(".tab").forEach((tab) => {
-    tab.onclick = () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
-      tab.classList.add("active");
-      $(`tab-${tab.dataset.tab}`).classList.add("active");
+    tab.onclick = () => activateOutputTab(tab.dataset.tab);
+  });
+
+  $("jumpCompareBtn").onclick = () => {
+    activateOutputTab("compare");
+  };
+
+  $("compareBaseSelect").onchange = () => {
+    loadComparison($("compareBaseSelect").value, $("compareTargetSelect").value);
+  };
+  $("compareTargetSelect").onchange = () => {
+    loadComparison($("compareBaseSelect").value, $("compareTargetSelect").value);
+  };
+  document.querySelectorAll(".compare-theme-btn").forEach((btn) => {
+    btn.onclick = () => {
+      state.compareTheme = btn.dataset.theme === "dark" ? "dark" : "light";
+      document.querySelectorAll(".compare-theme-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.theme === state.compareTheme);
+      });
+      loadComparison($("compareBaseSelect").value, $("compareTargetSelect").value);
     };
   });
 
