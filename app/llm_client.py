@@ -30,7 +30,11 @@ Given a user's system description, produce ONLY a single valid JSON object (no m
     "1. Client sends HTTPS request through Edge/Gateway to backend services.",
     "2. ..."
   ],
+  "business_summary": "2-3 plain-language sentences for a NON-technical manager: what this system does for the business and why it is built this way. No jargon.",
   "reasoning": "2-5 sentences: WHY you designed the architecture this way (key trade-offs, grouping and technology choices). When revising/regenerating, explain what changed versus the previous version and why.",
+  "flow_reasons": [
+    "One entry per key_flows item, SAME ORDER: why the flow works this way (e.g. 'Goes through the gateway so every request is authenticated and rate-limited')."
+  ],
   "change_notes": [
     "Short 'what changed -> why' bullet per notable decision (on first generation: key design decisions)."
   ],
@@ -52,6 +56,8 @@ Given a user's system description, produce ONLY a single valid JSON object (no m
       "icon": "user",
       "group_id": null,
       "tile_style": "default",
+      "description": "Plain-language purpose in <= 14 words, understandable by non-technical people.",
+      "reason": "One sentence: why this technology/component was chosen here instead of alternatives.",
       "row": 0,
       "col": 0
     }
@@ -93,6 +99,7 @@ CRITICAL RULES:
 5. Node roles should be concise lowercase phrases (2-4 words, e.g. `"http api"`, `"vector store"`, `"event queue"`).
 6. Edge `kind`: `"primary"` (main user/request flow), `"internal"` (internal service/db calls), `"dev"` (CI/CD/deploy/config, usually `dashed: true`), `"aws"` (inside AWS groups). Keep edge labels to 1-3 short words.
 7. Write `architecture_summary`, `key_flows`, `reasoning` and `change_notes` in the same language as the user's prompt (or `lang` if specified).
+9. EVERY node MUST have a plain-language `description` and a `reason` (why chosen), and `flow_reasons` MUST have one reason per `key_flows` item. Also, and `business_summary` must avoid jargon (explain acronyms).
 8. ALWAYS fill `reasoning` and `change_notes` honestly; they are shown to the user next to the diagram so they can understand your thinking.
 """
 
@@ -612,3 +619,49 @@ async def generate_diagram_spec(
         show_canvas_legend=show_canvas_legend,
     )
     return spec, endpoint
+
+
+EXPLAIN_SYSTEM_PROMPT = """You are a senior solution architect explaining an existing architecture diagram to NON-technical managers.
+You receive the diagram as JSON (and optionally the previous version plus a change list). Do NOT change the architecture.
+Return ONLY one JSON object:
+{
+  "business_summary": "2-3 plain sentences: what it does for the business and why it is built this way. No jargon.",
+  "reasoning": "3-6 sentences: WHY the architecture is designed this way (trade-offs, why these boundaries/technologies). If a previous version is given, also explain what changed and why.",
+  "change_notes": ["'what changed/was decided -> why' bullets (max 6)"],
+  "flow_reasons": ["one reason per key_flows item, SAME ORDER and COUNT, saying why the flow goes that way"],
+  "node_descriptions": {"<node id>": "<= 14 words, plain language, what it does"},
+  "node_reasons": {"<node id>": "one sentence: why this component/technology was chosen here"}
+}
+Write in the language given by `lang` of the diagram. Be concrete and honest; do not invent components that are not in the diagram."""
+
+
+async def explain_diagram_spec(
+    spec: DiagramSpec,
+    llm: LLMConfig,
+    *,
+    parent_spec: DiagramSpec | None = None,
+    diff_text: str = "",
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Ask the LLM to explain an existing spec (reasons, plain-language text) without altering it."""
+    parts = [
+        f"lang: {spec.lang}",
+        "CURRENT DIAGRAM JSON:",
+        spec.model_dump_json(indent=1, by_alias=True, exclude={"icons"}),
+    ]
+    if parent_spec is not None:
+        parts += [
+            "PREVIOUS VERSION JSON:",
+            parent_spec.model_dump_json(indent=1, by_alias=True, exclude={"icons"}),
+            f"CHANGES DETECTED:\n{diff_text}",
+        ]
+    parts.append("Return ONLY the JSON object.")
+    last: LLMError | None = None
+    for attempt in range(3):
+        extra = "" if attempt == 0 else "\nReply with ONE complete compact JSON object only, no prose, no fences."
+        raw, _ = await call_llm_raw(llm, EXPLAIN_SYSTEM_PROMPT + extra, "\n".join(parts), transport=transport)
+        try:
+            return extract_json_object(raw)
+        except LLMError as exc:
+            last = exc
+    raise LLMError(f"{last} (explanation failed after 3 tries)")

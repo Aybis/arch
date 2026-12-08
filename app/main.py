@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import FONTS_DIR, STATIC_DIR, get_env_defaults
 from app.llm_client import LLMError, test_llm_connection
-from app.models import GenerateRequest, GenerationRecord, RerenderRequest, TestLLMRequest
+from app.models import ExplainRequest, GenerateRequest, GenerationRecord, RerenderRequest, TestLLMRequest
 from app.pipeline import (
     build_zip_bytes,
     compare_generations,
@@ -17,6 +17,7 @@ from app.pipeline import (
     get_generation_lineage,
     get_generation_reference,
     list_generations,
+    run_explain,
     run_generation,
     run_rerender,
 )
@@ -113,6 +114,18 @@ async def get_generation_detail(gen_id: str):
         return get_generation(gen_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/generations/{gen_id}/explain", response_model=GenerationRecord)
+async def explain_generation(gen_id: str, req: ExplainRequest):
+    try:
+        return await run_explain(gen_id, req)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Explain failed: {exc}") from exc
 
 
 @app.get("/api/generations/{gen_id}/lineage")

@@ -17,12 +17,13 @@ from app.config import OUTPUTS_DIR
 from app.diff_utils import compute_spec_diff
 from app.icons import resolve_icons
 from app.layout import render_draft_html
-from app.llm_client import generate_diagram_spec
+from app.llm_client import explain_diagram_spec, generate_diagram_spec
 from app.markdown_gen import generate_markdown
 from app.models import (
     DiagramSpec,
     GenerateRequest,
     GenerationFile,
+    ExplainRequest,
     GenerationRecord,
     ReferenceImage,
     RerenderRequest,
@@ -495,6 +496,19 @@ def compare_generations(base_id: str, target_id: str) -> dict:
             "lede": rec.spec.lede,
             "architecture_summary": rec.spec.architecture_summary,
             "key_flows": rec.spec.key_flows,
+            "flow_reasons": rec.spec.flow_reasons,
+            "business_summary": rec.spec.business_summary,
+            "components": [
+                {
+                    "reason": n.reason,
+                    "id": n.id,
+                    "name": n.name,
+                    "role": n.role,
+                    "description": n.description,
+                    "group": next((g.label for g in rec.spec.groups if g.id == n.group_id), ""),
+                }
+                for n in rec.spec.nodes
+            ],
             "reasoning": rec.spec.reasoning,
             "change_notes": rec.spec.change_notes,
             "stats": {
@@ -518,6 +532,7 @@ def get_generation_lineage(gen_id: str) -> tuple[str, list[dict]]:
 
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     lineage: list[dict] = []
+    specs_by_id: dict[str, DiagramSpec] = {}
     for entry in OUTPUTS_DIR.iterdir():
         if not entry.is_dir():
             continue
@@ -531,6 +546,39 @@ def get_generation_lineage(gen_id: str) -> tuple[str, list[dict]]:
         eid = meta.get("id", entry.name)
         eroot = meta.get("root_id") or eid
         if eroot == root_id or eid == root_id:
+            spec_obj: DiagramSpec | None = None
+            spec_path = entry / "spec.json"
+            if spec_path.is_file():
+                try:
+                    spec_obj = DiagramSpec.model_validate_json(
+                        spec_path.read_text(encoding="utf-8")
+                    )
+                    specs_by_id[eid] = spec_obj
+                except Exception:
+                    spec_obj = None
+
+            raw_diff = meta.get("diff_from_parent") or {}
+            diff_headline = raw_diff.get("headline", "") if isinstance(raw_diff, dict) else ""
+            summary = ""
+            reasoning = ""
+            change_notes: list[str] = []
+            stats = {"nodes": 0, "groups": 0, "edges": 0}
+            if spec_obj is not None:
+                reasoning = spec_obj.reasoning or ""
+                summary = (
+                    spec_obj.reasoning
+                    or spec_obj.business_summary
+                    or spec_obj.lede
+                    or spec_obj.architecture_summary
+                    or ""
+                )
+                change_notes = list(spec_obj.change_notes or [])
+                stats = {
+                    "nodes": len(spec_obj.nodes),
+                    "groups": len(spec_obj.groups),
+                    "edges": len(spec_obj.edges),
+                }
+
             lineage.append(
                 {
                     "id": eid,
@@ -541,10 +589,32 @@ def get_generation_lineage(gen_id: str) -> tuple[str, list[dict]]:
                     "created_at": meta.get("created_at", ""),
                     "model": meta.get("model", ""),
                     "provider_format": meta.get("provider_format", ""),
+                    "diff_headline": diff_headline,
+                    "summary": summary,
+                    "reasoning": reasoning,
+                    "change_notes": change_notes,
+                    "reference_images": meta.get("reference_images") or [],
+                    "stats": stats,
                 }
             )
 
     lineage.sort(key=lambda item: (item["version"], item["created_at"]))
+    # Backfill diff_headline for older generations whose metadata lacked diff_from_parent
+    for item in lineage:
+        pid = item.get("parent_id")
+        if not item["diff_headline"] and pid and pid in specs_by_id and item["id"] in specs_by_id:
+            try:
+                d = compute_spec_diff(
+                    specs_by_id[pid],
+                    specs_by_id[item["id"]],
+                    from_id=pid,
+                    from_version=max(1, item["version"] - 1),
+                    to_id=item["id"],
+                    to_version=item["version"],
+                )
+                item["diff_headline"] = d.headline
+            except Exception:
+                pass
     return root_id, lineage
 
 
@@ -592,3 +662,49 @@ def build_zip_bytes(gen_id: str) -> bytes:
 def delete_generation(gen_id: str) -> None:
     gen_dir = _validate_gen_id(gen_id)
     shutil.rmtree(gen_dir)
+
+
+async def run_explain(gen_id: str, req: ExplainRequest) -> GenerationRecord:
+    """Generate reasoning/plain-language explanation for an existing generation and persist it."""
+    rec = get_generation(gen_id)
+    gen_dir = _validate_gen_id(gen_id)
+    parent_spec = None
+    diff_text = ""
+    if rec.parent_id:
+        try:
+            parent = get_generation(rec.parent_id)
+            parent_spec = parent.spec
+            if rec.diff_from_parent:
+                d = rec.diff_from_parent.model_dump()
+                diff_text = "\n".join(
+                    f"{k}: {v}" for k, v in d.items() if isinstance(v, list) and v
+                ) or rec.diff_from_parent.headline
+        except FileNotFoundError:
+            parent_spec = None
+
+    data = await explain_diagram_spec(rec.spec, req.llm, parent_spec=parent_spec, diff_text=diff_text)
+    spec = rec.spec
+    if isinstance(data.get("business_summary"), str):
+        spec.business_summary = data["business_summary"].strip()
+    if isinstance(data.get("reasoning"), str):
+        spec.reasoning = data["reasoning"].strip()
+    notes = data.get("change_notes")
+    if isinstance(notes, list):
+        spec.change_notes = [str(n) for n in notes if str(n).strip()]
+    fr = data.get("flow_reasons")
+    if isinstance(fr, list):
+        spec.flow_reasons = [str(x) for x in fr]
+    descs = data.get("node_descriptions") if isinstance(data.get("node_descriptions"), dict) else {}
+    reasons = data.get("node_reasons") if isinstance(data.get("node_reasons"), dict) else {}
+    for n in spec.nodes:
+        if str(descs.get(n.id, "")).strip():
+            n.description = str(descs[n.id]).strip()
+        if str(reasons.get(n.id, "")).strip():
+            n.reason = str(reasons[n.id]).strip()
+
+    (gen_dir / "spec.json").write_text(spec.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
+    meta_path = gen_dir / "metadata.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    manifest, _ = await asyncio.to_thread(resolve_icons, spec, gen_dir / "_icons")
+    (gen_dir / "diagram.md").write_text(generate_markdown(spec, meta, manifest), encoding="utf-8")
+    return get_generation(gen_id)

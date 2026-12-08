@@ -38,6 +38,8 @@ class NodeSpec(BaseModel):
     icon: str = Field(..., min_length=1)
     group_id: str | None = None
     tile_style: str = "default"
+    description: str = ""
+    reason: str = ""
     row: int = 0
     col: int = 0
 
@@ -60,6 +62,8 @@ class DiagramSpec(BaseModel):
     show_canvas_legend: bool = True
     architecture_summary: str = ""
     key_flows: list[str] = Field(default_factory=list)
+    business_summary: str = ""
+    flow_reasons: list[str] = Field(default_factory=list)
     reasoning: str = ""
     change_notes: list[str] = Field(default_factory=list)
     icons: list[IconSpec] = Field(default_factory=list)
@@ -68,7 +72,7 @@ class DiagramSpec(BaseModel):
     edges: list[EdgeSpec] = Field(default_factory=list)
 
 
-    @field_validator("change_notes", "key_flows", mode="before")
+    @field_validator("change_notes", "key_flows", "flow_reasons", mode="before")
     @classmethod
     def _coerce_str_list(cls, value):
         if value is None:
@@ -79,7 +83,7 @@ class DiagramSpec(BaseModel):
             return [v if isinstance(v, str) else str(v) for v in value]
         return value
 
-    @field_validator("reasoning", mode="before")
+    @field_validator("reasoning", "business_summary", mode="before")
     @classmethod
     def _coerce_reasoning(cls, value):
         if value is None:
@@ -142,6 +146,10 @@ class GenerateRequest(BaseModel):
 class RerenderRequest(BaseModel):
     spec: DiagramSpec
     source_generation_id: str | None = None
+
+
+class ExplainRequest(BaseModel):
+    llm: LLMConfig
 
 
 class TestLLMRequest(BaseModel):

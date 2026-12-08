@@ -61,6 +61,35 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function syncModelIndicators() {
+  const rawModel = ($("modelInput") && $("modelInput").value.trim()) || "";
+  const fmt = state.providerFormat === "anthropic" ? "Anthropic" : "OpenAI";
+  const label = rawModel || `${fmt} model`;
+  const chipEl = $("composerModelName");
+  if (chipEl) chipEl.textContent = label;
+  const sideEl = $("sidebarModelBadge");
+  if (sideEl) sideEl.textContent = rawModel ? rawModel : "Click to configure";
+}
+
+function autoResizePrompt() {
+  const el = $("promptInput");
+  if (!el) return;
+  el.style.height = "auto";
+  const next = Math.min(Math.max(el.scrollHeight, 38), 168);
+  el.style.height = `${next}px`;
+}
+
+function updateComposerOptionsBadge() {
+  const lbl = $("composerOptsLabel");
+  if (!lbl) return;
+  const lang = (($("langSelect") && $("langSelect").value) || "en").toUpperCase();
+  const hasCustom =
+    (($("titleInput") && $("titleInput").value.trim().length > 0) ||
+      ($("legendChk") && !$("legendChk").checked) ||
+      ($("useEditedSpecChk") && $("useEditedSpecChk").checked));
+  lbl.textContent = hasCustom ? `Options · ${lang} •` : `Options · ${lang}`;
+}
+
 function setProviderFormat(fmt) {
   state.providerFormat = fmt === "anthropic" ? "anthropic" : "openai";
   document.querySelectorAll(".seg-btn[data-format]").forEach((btn) => {
@@ -72,6 +101,7 @@ function setProviderFormat(fmt) {
       ? "POST .../v1/messages (x-api-key + anthropic-version)"
       : "POST .../chat/completions (Bearer token)";
   $("anthropicVersionField").style.display = state.providerFormat === "anthropic" ? "block" : "none";
+  syncModelIndicators();
 }
 
 function setRefineMode(record) {
@@ -80,32 +110,59 @@ function setRefineMode(record) {
   const newBtn = $("newDiagramBtn");
   const freshEx = $("freshExamplesRow");
   const refineEx = $("refineExamplesRow");
-  const genBtn = $("generateBtn");
+  const genLbl = $("generateBtnLabel");
   const promptEl = $("promptInput");
+  const editedRow = $("editedSpecOptRow");
 
   if (state.refineParent) {
     const v = state.refineParent.version || 1;
     $("refineVersionBadge").textContent = `v${v}`;
-    $("refineBannerText").textContent =
-      `Refining "${state.refineParent.title}" (v${v}) — model keeps this diagram in memory and applies your adjustments.`;
+    $("refineBannerText").textContent = `Continuing "${state.refineParent.title}"`;
     banner.classList.remove("hidden");
-    newBtn.classList.remove("hidden");
+    if (newBtn) newBtn.classList.remove("hidden");
     freshEx.classList.add("hidden");
     refineEx.classList.remove("hidden");
-    genBtn.textContent = `Regenerate with adjustments (v${v + 1})`;
+    if (editedRow) editedRow.classList.remove("hidden");
+    if (genLbl) genLbl.textContent = `Update v${v + 1}`;
     promptEl.placeholder =
-      "Describe adjustments to the current diagram — paste (⌘V) or drop images directly here...";
+      `Reply to update v${v} (e.g. "add Redis cache", "move to GCP") — Enter to send, ⌘V to paste image...`;
   } else {
     banner.classList.add("hidden");
-    newBtn.classList.add("hidden");
-    freshEx.classList.remove("hidden");
+    if (newBtn) newBtn.classList.add("hidden");
+    // Hide duplicate fresh chips when big welcome hero is visible
+    const heroVisible = $("welcomeHero") && !$("welcomeHero").classList.contains("hidden");
+    freshEx.classList.toggle("hidden", !!heroVisible);
     refineEx.classList.add("hidden");
     $("useEditedSpecChk").checked = false;
-    genBtn.textContent = "Generate all outputs";
+    if (editedRow) editedRow.classList.add("hidden");
+    if (genLbl) genLbl.textContent = "Send";
     promptEl.placeholder =
-      "Describe your architecture or adjustments — paste (⌘V) or drop images directly here...";
+      "Describe the architecture you want to build, or paste a diagram image (Enter to send)...";
   }
+  updateComposerOptionsBadge();
   updateRefineThisButton();
+}
+
+function startNewChat() {
+  state.currentRecord = null;
+  state.lineageItems = [];
+  state.showAllChatTurns = false;
+  $("resultsSection").classList.add("hidden");
+  const thread = $("chatThread");
+  if (thread) {
+    thread.classList.add("hidden");
+    thread.innerHTML = "";
+  }
+  const hero = $("welcomeHero");
+  if (hero) hero.classList.remove("hidden");
+  setRefineMode(null);
+  $("promptInput").value = "";
+  autoResizePrompt();
+  state.referenceImages = [];
+  renderReferencePreviews();
+  document.querySelectorAll(".history-item").forEach((el) => el.classList.remove("active"));
+  document.querySelectorAll(".history-v-pill").forEach((el) => el.classList.remove("is-current"));
+  $("promptInput").focus();
 }
 
 function updateRefineThisButton() {
@@ -207,9 +264,11 @@ function applyLLMConfigToForm(cfg) {
     $("extraHeadersInput").value =
       Object.keys(cfg.extra_headers).length > 0 ? JSON.stringify(cfg.extra_headers) : "";
   }
+  syncModelIndicators();
 }
 
 function persistLastConfig() {
+  syncModelIndicators();
   try {
     const cfg = getLLMConfigFromForm({ requireFields: false });
     const safeCfg = { ...cfg, api_key: "" };
@@ -529,58 +588,435 @@ function renderDiffSummaryCard(rec) {
   renderDiffBadges($("diffBadgesList"), diff);
 }
 
-function buildExplainNode(side) {
+// ---------- word-level diff helpers (for highlighting what changed) ----------
+function tokenize(text) {
+  return String(text || "").split(/(\s+)/).filter((t) => t.length);
+}
+
+function lcsDiff(aTokens, bTokens) {
+  const n = aTokens.length;
+  const m = bTokens.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = aTokens[i] === bTokens[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const aOut = [];
+  const bOut = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (aTokens[i] === bTokens[j]) {
+      aOut.push({ t: aTokens[i], c: false });
+      bOut.push({ t: bTokens[j], c: false });
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      aOut.push({ t: aTokens[i++], c: true });
+    } else {
+      bOut.push({ t: bTokens[j++], c: true });
+    }
+  }
+  while (i < n) aOut.push({ t: aTokens[i++], c: true });
+  while (j < m) bOut.push({ t: bTokens[j++], c: true });
+  return { aOut, bOut };
+}
+
+function renderTokens(parent, parts, markClass) {
+  let buf = "";
+  let bufChanged = false;
+  const flush = () => {
+    if (!buf) return;
+    if (bufChanged && buf.trim()) {
+      const mk = document.createElement("mark");
+      mk.className = markClass;
+      mk.textContent = buf;
+      parent.appendChild(mk);
+    } else {
+      parent.appendChild(document.createTextNode(buf));
+    }
+    buf = "";
+  };
+  for (const p of parts) {
+    const changed = p.c && p.t.trim().length > 0;
+    const isSpace = !p.t.trim();
+    // whitespace between two changed tokens stays inside the marker
+    const eff = isSpace ? bufChanged : changed;
+    if (buf && eff !== bufChanged) flush();
+    bufChanged = eff;
+    buf += p.t;
+  }
+  flush();
+}
+
+// Returns [baseFragmentNode, targetFragmentNode] with highlighted differences
+function diffText(baseText, targetText) {
+  const baseEl = document.createElement("span");
+  const targetEl = document.createElement("span");
+  if (baseText === targetText) {
+    baseEl.textContent = baseText || "";
+    targetEl.textContent = targetText || "";
+    return [baseEl, targetEl];
+  }
+  if (!baseText) {
+    renderTokens(targetEl, tokenize(targetText).map((t) => ({ t, c: true })), "diff-add");
+    return [baseEl, targetEl];
+  }
+  if (!targetText) {
+    renderTokens(baseEl, tokenize(baseText).map((t) => ({ t, c: true })), "diff-del");
+    return [baseEl, targetEl];
+  }
+  const { aOut, bOut } = lcsDiff(tokenize(baseText), tokenize(targetText));
+  renderTokens(baseEl, aOut, "diff-del");
+  renderTokens(targetEl, bOut, "diff-add");
+  return [baseEl, targetEl];
+}
+
+function similarity(a, b) {
+  const sa = new Set(tokenize(a).filter((t) => t.trim()));
+  const sb = new Set(tokenize(b).filter((t) => t.trim()));
+  if (!sa.size || !sb.size) return 0;
+  let inter = 0;
+  sa.forEach((t) => sb.has(t) && inter++);
+  return inter / (sa.size + sb.size - inter);
+}
+
+// Pair list items between versions: [{base, target}] (either may be null)
+function pairItems(baseList, targetList) {
+  const pairs = [];
+  const usedBase = new Set();
+  const matchedTarget = targetList.map((t) => {
+    const exact = baseList.findIndex((b, i) => !usedBase.has(i) && b === t);
+    if (exact >= 0) usedBase.add(exact);
+    return exact;
+  });
+  targetList.forEach((t, ti) => {
+    if (matchedTarget[ti] >= 0) {
+      pairs.push({ base: baseList[matchedTarget[ti]], target: t, bi: matchedTarget[ti], ti });
+      return;
+    }
+    let best = -1;
+    let bestScore = 0.35;
+    baseList.forEach((b, i) => {
+      if (usedBase.has(i)) return;
+      const sc = similarity(b, t);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = i;
+      }
+    });
+    if (best >= 0) usedBase.add(best);
+    pairs.push({ base: best >= 0 ? baseList[best] : null, target: t, bi: best, ti });
+  });
+  baseList.forEach((b, i) => {
+    if (!usedBase.has(i)) pairs.push({ base: b, target: null, bi: i, ti: -1 });
+  });
+  return pairs;
+}
+
+// role: "base" | "target"; other: the opposite side's payload
+function buildExplainNode(side, other, role) {
   const wrap = document.createDocumentFragment();
-  const addSection = (label, node) => {
+  const pick = (pair) => (role === "base" ? pair[0] : pair[1]);
+  const addLabel = (label) => {
     const h = document.createElement("div");
     h.className = "explain-label";
     h.textContent = label;
-    wrap.append(h, node);
+    wrap.appendChild(h);
   };
-  const para = (text) => {
+  const textBlock = (field) => {
+    const mine = side[field] || "";
+    const theirs = (other && other[field]) || "";
     const p = document.createElement("p");
     p.className = "explain-text";
-    p.textContent = text;
+    if (!other) {
+      p.textContent = mine;
+    } else {
+      const pair = role === "base" ? diffText(mine, theirs) : diffText(theirs, mine);
+      p.appendChild(pick(pair));
+    }
     return p;
   };
-  const list = (items, cls = "") => {
+  const listBlock = (field) => {
+    const mine = side[field] || [];
+    const theirs = (other && other[field]) || [];
     const ul = document.createElement("ul");
-    ul.className = `explain-list ${cls}`;
-    for (const t of items) {
+    ul.className = "explain-list";
+    if (!other) {
+      mine.forEach((t) => {
+        const li = document.createElement("li");
+        li.textContent = t;
+        ul.appendChild(li);
+      });
+      return ul;
+    }
+    const baseL = role === "base" ? mine : theirs;
+    const targetL = role === "base" ? theirs : mine;
+    const pairs = pairItems(baseL, targetL);
+    const ordered = role === "base"
+      ? pairs.filter((p) => p.base !== null).sort((x, y) => x.bi - y.bi)
+      : pairs.filter((p) => p.target !== null).sort((x, y) => x.ti - y.ti);
+    for (const p of ordered) {
       const li = document.createElement("li");
-      li.textContent = t;
+      if (p.base !== null && p.target !== null) {
+        const [bN, tN] = diffText(p.base, p.target);
+        li.appendChild(role === "base" ? bN : tN);
+      } else {
+        const mk = document.createElement("mark");
+        mk.className = role === "base" ? "diff-del" : "diff-add";
+        mk.textContent = role === "base" ? p.base : p.target;
+        li.appendChild(mk);
+      }
+      if (field === "key_flows") {
+        const idx = role === "base" ? p.bi : p.ti;
+        const rs = side.flow_reasons || [];
+        if (idx >= 0 && rs[idx]) {
+          const w = document.createElement("div");
+          w.className = "flow-why";
+          const b = document.createElement("b");
+          b.textContent = "Why: ";
+          w.append(b, document.createTextNode(rs[idx]));
+          li.appendChild(w);
+        }
+      }
       ul.appendChild(li);
     }
     return ul;
   };
+
+  // stats: bold when the number changed
   const stats = side.stats || {};
+  const ostats = (other && other.stats) || null;
   const statLine = document.createElement("div");
   statLine.className = "explain-stats";
-  statLine.textContent = `${stats.nodes ?? 0} nodes · ${stats.groups ?? 0} groups · ${stats.edges ?? 0} edges`;
+  [["nodes", "components"], ["groups", "groups"], ["edges", "connections"]].forEach(([k, label], idx) => {
+    if (idx) statLine.appendChild(document.createTextNode(" · "));
+    const span = document.createElement("span");
+    span.textContent = `${stats[k] ?? 0} ${label}`;
+    if (ostats && (ostats[k] ?? 0) !== (stats[k] ?? 0)) span.className = "stat-changed";
+    statLine.appendChild(span);
+  });
   wrap.appendChild(statLine);
-  if (side.architecture_summary) addSection("Architecture explanation", para(side.architecture_summary));
-  if (side.key_flows && side.key_flows.length) addSection("Key flows", list(side.key_flows));
-  if (side.reasoning) addSection("AI reasoning", para(side.reasoning));
-  if (side.change_notes && side.change_notes.length) addSection("Decisions / changes", list(side.change_notes));
-  if (!side.architecture_summary && !side.reasoning) {
+
+  if (side.business_summary) {
+    addLabel("In plain words");
+    wrap.appendChild(textBlock("business_summary"));
+  }
+  if (side.architecture_summary) {
+    addLabel("Architecture explanation");
+    wrap.appendChild(textBlock("architecture_summary"));
+  }
+
+  // Tech stack (components grouped by boundary), highlighting new / removed
+  const comps = side.components || [];
+  if (comps.length) {
+    addLabel("Tech stack");
+    const otherNames = new Set(((other && other.components) || []).map((c) => c.name));
+    const byGroup = new Map();
+    comps.forEach((c) => {
+      const g = c.group || "Other";
+      if (!byGroup.has(g)) byGroup.set(g, []);
+      byGroup.get(g).push(c);
+    });
+    const stack = document.createElement("div");
+    stack.className = "stack-list";
+    byGroup.forEach((items, g) => {
+      const gh = document.createElement("div");
+      gh.className = "stack-group";
+      gh.textContent = g;
+      stack.appendChild(gh);
+      items.forEach((c) => {
+        const row = document.createElement("div");
+        row.className = "stack-item";
+        const name = document.createElement("span");
+        name.className = "stack-name";
+        name.textContent = c.name;
+        const isNew = other && !otherNames.has(c.name);
+        if (isNew) {
+          name.classList.add(role === "base" ? "diff-del" : "diff-add");
+        }
+        row.appendChild(name);
+        if (c.role) {
+          const r = document.createElement("span");
+          r.className = "stack-role";
+          r.textContent = c.role;
+          row.appendChild(r);
+        }
+        if (c.description) {
+          const d = document.createElement("div");
+          d.className = "stack-desc";
+          d.textContent = c.description;
+          row.appendChild(d);
+        }
+        if (c.reason) {
+          const w = document.createElement("div");
+          w.className = "stack-why";
+          const b = document.createElement("b");
+          b.textContent = "Why: ";
+          w.append(b, document.createTextNode(c.reason));
+          row.appendChild(w);
+        }
+        stack.appendChild(row);
+      });
+    });
+    wrap.appendChild(stack);
+  }
+
+  if (side.key_flows && side.key_flows.length) {
+    addLabel("Key flows");
+    wrap.appendChild(listBlock("key_flows"));
+  }
+  if (side.reasoning) {
+    addLabel("AI reasoning");
+    wrap.appendChild(textBlock("reasoning"));
+  }
+  if (side.change_notes && side.change_notes.length) {
+    addLabel("Decisions / changes");
+    wrap.appendChild(listBlock("change_notes"));
+  }
+  if (!side.architecture_summary && !side.reasoning && !comps.length) {
     const n = document.createElement("div");
     n.className = "empty-note";
-    n.textContent = "No explanation stored for this version (generated before reasoning was added).";
+    n.textContent = "No explanation stored for this version.";
     wrap.appendChild(n);
   }
   return wrap;
+}
+
+function renderOverview(rec) {
+  const el = $("overviewContent");
+  const spec = rec.spec || {};
+  el.innerHTML = "";
+  const section = (title, node) => {
+    const h = document.createElement("h3");
+    h.className = "overview-h";
+    h.textContent = title;
+    el.append(h, node);
+  };
+  const p = (text) => {
+    const x = document.createElement("p");
+    x.className = "explain-text";
+    x.textContent = text;
+    return x;
+  };
+  const plain = spec.business_summary || spec.lede || spec.architecture_summary;
+  if (plain) section("In plain words", p(plain));
+  if (spec.architecture_summary && spec.business_summary) section("How it works", p(spec.architecture_summary));
+
+  const groups = new Map((spec.groups || []).map((g) => [g.id, g.label]));
+  const byGroup = new Map();
+  for (const n of spec.nodes || []) {
+    const g = groups.get(n.group_id) || "Other components";
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(n);
+  }
+  const grid = document.createElement("div");
+  grid.className = "overview-groups";
+  byGroup.forEach((nodes, g) => {
+    const card = document.createElement("div");
+    card.className = "overview-card";
+    const h = document.createElement("div");
+    h.className = "overview-card-title";
+    h.textContent = g;
+    card.appendChild(h);
+    nodes.forEach((n) => {
+      const row = document.createElement("div");
+      row.className = "stack-item";
+      const name = document.createElement("span");
+      name.className = "stack-name";
+      name.textContent = n.name;
+      row.appendChild(name);
+      if (n.role) {
+        const r = document.createElement("span");
+        r.className = "stack-role";
+        r.textContent = n.role;
+        row.appendChild(r);
+      }
+      if (n.description) {
+        const d = document.createElement("div");
+        d.className = "stack-desc";
+        d.textContent = n.description;
+        row.appendChild(d);
+      }
+      if (n.reason) {
+        const w = document.createElement("div");
+        w.className = "stack-why";
+        const b = document.createElement("b");
+        b.textContent = "Why: ";
+        w.append(b, document.createTextNode(n.reason));
+        row.appendChild(w);
+      }
+      card.appendChild(row);
+    });
+    grid.appendChild(card);
+  });
+  section(`Tech stack (${(spec.nodes || []).length} components)`, grid);
+
+  if ((spec.key_flows || []).length) {
+    section("Key flows and why", flowReasonList(spec));
+  }
+  if (spec.reasoning) section("Why the AI designed it this way", p(spec.reasoning));
+}
+
+async function explainRecord(rec, btn) {
+  const statusEl = $("generateStatus");
+  let cfg;
+  try {
+    cfg = getLLMConfigFromForm();
+  } catch (e) {
+    showStatus(statusEl, e.message, "err");
+    return;
+  }
+  persistLastConfig();
+  hideStatus(statusEl);
+  setButtonLoading(btn, true, "Explaining…");
+  try {
+    const res = await fetch(`/api/generations/${encodeURIComponent(rec.id)}/explain`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ llm: cfg }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(formatApiError(body, "Explain failed"));
+    await displayRecord(body);
+  } catch (e) {
+    showStatus(statusEl, e.message, "err");
+  } finally {
+    setButtonLoading(btn, false);
+  }
+}
+
+function flowReasonList(spec) {
+  const ul = document.createElement("ul");
+  ul.className = "explain-list flow-list";
+  const reasons = spec.flow_reasons || [];
+  (spec.key_flows || []).forEach((f, i) => {
+    const li = document.createElement("li");
+    const t = document.createElement("div");
+    t.className = "flow-text";
+    t.textContent = f;
+    li.appendChild(t);
+    if (reasons[i]) {
+      const w = document.createElement("div");
+      w.className = "flow-why";
+      const b = document.createElement("b");
+      b.textContent = "Why: ";
+      w.append(b, document.createTextNode(reasons[i]));
+      li.appendChild(w);
+    }
+    ul.appendChild(li);
+  });
+  return ul;
 }
 
 function renderReasoningCard(rec) {
   const card = $("reasoningCard");
   const spec = rec.spec || {};
   const notes = spec.change_notes || [];
-  if (!spec.reasoning && notes.length === 0) {
-    card.classList.add("hidden");
-    card.innerHTML = "";
-    return;
-  }
   card.innerHTML = "";
+  card.classList.remove("hidden");
+
   const head = document.createElement("div");
   head.className = "reasoning-head";
   const pill = document.createElement("span");
@@ -591,6 +1027,28 @@ function renderReasoningCard(rec) {
   t.textContent = rec.parent_id ? "Why the AI changed this version" : "Why the AI designed it this way";
   head.append(pill, t);
   card.appendChild(head);
+
+  const hasAny = spec.reasoning || notes.length || (spec.flow_reasons || []).length;
+  if (!hasAny) {
+    const p = document.createElement("p");
+    p.className = "explain-text";
+    p.textContent =
+      "This version has no explanation yet. Generate one to see why the architecture and each flow are designed this way, in plain language.";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-primary btn-compact";
+    btn.textContent = "Explain this design";
+    btn.onclick = () => explainRecord(rec, btn);
+    card.append(p, btn);
+    return;
+  }
+
+  const addLabel = (txt) => {
+    const l = document.createElement("div");
+    l.className = "explain-label";
+    l.textContent = txt;
+    card.appendChild(l);
+  };
   if (spec.reasoning) {
     const p = document.createElement("p");
     p.className = "explain-text";
@@ -598,6 +1056,7 @@ function renderReasoningCard(rec) {
     card.appendChild(p);
   }
   if (notes.length) {
+    addLabel(rec.parent_id ? "What changed and why" : "Key decisions");
     const ul = document.createElement("ul");
     ul.className = "explain-list";
     for (const n of notes) {
@@ -607,10 +1066,23 @@ function renderReasoningCard(rec) {
     }
     card.appendChild(ul);
   }
-  card.classList.remove("hidden");
+  if ((spec.key_flows || []).length && (spec.flow_reasons || []).length) {
+    addLabel("Why each flow works this way");
+    card.appendChild(flowReasonList(spec));
+  }
+  const refresh = document.createElement("button");
+  refresh.type = "button";
+  refresh.className = "btn btn-ghost btn-compact";
+  refresh.textContent = "Re-generate explanation";
+  refresh.onclick = () => explainRecord(rec, refresh);
+  card.appendChild(refresh);
 }
 
 function activateOutputTab(tabName) {
+  const cur = document.querySelector(".tab.active");
+  if (cur && cur.dataset.tab !== tabName) state.prevTab = cur.dataset.tab;
+  const jb = $("jumpCompareBtn");
+  if (jb) jb.textContent = tabName === "compare" ? "Back to single view" : "Compare side-by-side";
   document.querySelectorAll(".tab").forEach((t) => {
     t.classList.toggle("active", t.dataset.tab === tabName);
   });
@@ -649,8 +1121,8 @@ async function loadComparison(baseId, targetId) {
     $("compareTargetImg").src = targetImgUrl;
     $("compareTargetLink").href = isDark ? data.target.png_dark_url : data.target.png_light_url;
 
-    $("compareBaseExplain").replaceChildren(buildExplainNode(data.base));
-    $("compareTargetExplain").replaceChildren(buildExplainNode(data.target));
+    $("compareBaseExplain").replaceChildren(buildExplainNode(data.base, data.target, "base"));
+    $("compareTargetExplain").replaceChildren(buildExplainNode(data.target, data.base, "target"));
 
     detailEl.innerHTML = "";
     const head = document.createElement("div");
@@ -758,6 +1230,193 @@ async function populateCompareSelectors(rec, items) {
   loadComparison(baseSel.value, targetSel.value);
 }
 
+function renderChatThread(rec, lineageItems) {
+  const thread = $("chatThread");
+  if (!thread) return;
+  const items =
+    lineageItems && lineageItems.length > 0
+      ? lineageItems
+      : [
+          {
+            id: rec.id,
+            version: rec.version || 1,
+            parent_id: rec.parent_id,
+            title: rec.title,
+            prompt: rec.prompt,
+            model: rec.model,
+            diff_headline: (rec.diff_from_parent && rec.diff_from_parent.headline) || "",
+            summary:
+              (rec.spec &&
+                (rec.spec.reasoning ||
+                  rec.spec.business_summary ||
+                  rec.spec.lede ||
+                  rec.spec.architecture_summary)) ||
+              "",
+            change_notes: (rec.spec && rec.spec.change_notes) || [],
+            reference_images: rec.reference_images || [],
+            stats: {
+              nodes: (rec.spec && rec.spec.nodes && rec.spec.nodes.length) || 0,
+              groups: (rec.spec && rec.spec.groups && rec.spec.groups.length) || 0,
+              edges: (rec.spec && rec.spec.edges && rec.spec.edges.length) || 0,
+            },
+          },
+        ];
+
+  thread.innerHTML = "";
+  thread.classList.remove("hidden");
+
+  const MAX_RECENT = 3;
+  const shouldCollapseOlder = items.length > MAX_RECENT && !state.showAllChatTurns;
+  let visibleStart = shouldCollapseOlder ? items.length - MAX_RECENT : 0;
+  // Always keep currently viewed version visible
+  const activeIdx = items.findIndex((it) => it.id === rec.id);
+  if (activeIdx !== -1 && activeIdx < visibleStart) {
+    visibleStart = activeIdx;
+  }
+
+  if (visibleStart > 0) {
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "chat-show-older-btn";
+    moreBtn.textContent = `Show ${visibleStart} earlier ${visibleStart === 1 ? "turn" : "turns"} (v1–v${items[visibleStart - 1].version})`;
+    moreBtn.onclick = () => {
+      state.showAllChatTurns = true;
+      renderChatThread(rec, items);
+    };
+    thread.appendChild(moreBtn);
+  }
+
+  for (let idx = visibleStart; idx < items.length; idx++) {
+    const item = items[idx];
+    const isCurrent = item.id === rec.id;
+    const prevItem = idx > 0 ? items[idx - 1] : null;
+
+    // 1. User message bubble
+    const userRow = document.createElement("div");
+    userRow.className = "chat-row chat-row-user";
+    const userBubble = document.createElement("div");
+    userBubble.className = "chat-bubble chat-bubble-user";
+    const promptTxt = document.createElement("div");
+    promptTxt.className = "chat-user-text";
+    promptTxt.textContent = item.prompt || "Architecture diagram from reference image";
+    userBubble.appendChild(promptTxt);
+
+    if (item.reference_images && item.reference_images.length > 0) {
+      const refsWrap = document.createElement("div");
+      refsWrap.className = "chat-user-refs";
+      for (const r of item.reference_images) {
+        if (!r || !r.url) continue;
+        const thumb = document.createElement("img");
+        thumb.className = "chat-ref-thumb";
+        thumb.src = r.url;
+        thumb.alt = r.name || "Reference image";
+        thumb.title = `${r.name || "Reference"} — click to zoom`;
+        refsWrap.appendChild(thumb);
+      }
+      if (refsWrap.childElementCount > 0) userBubble.appendChild(refsWrap);
+    }
+    userRow.appendChild(userBubble);
+    thread.appendChild(userRow);
+
+    // 2. Assistant (Horus) response card
+    const aiRow = document.createElement("div");
+    aiRow.className = "chat-row chat-row-ai" + (isCurrent ? " is-selected" : "");
+
+    const avatar = document.createElement("div");
+    avatar.className = "chat-ai-avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.innerHTML =
+      '<svg width="16" height="16" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.4"/><circle cx="10" cy="10" r="2.8" fill="currentColor"/></svg>';
+
+    const aiBubble = document.createElement("div");
+    aiBubble.className = "chat-bubble chat-bubble-ai";
+
+    const head = document.createElement("div");
+    head.className = "chat-ai-head";
+    const vPill = document.createElement("span");
+    vPill.className = isCurrent ? "pill pill-ink" : "pill";
+    vPill.textContent = `v${item.version}`;
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "chat-ai-title";
+    titleSpan.textContent = item.title;
+    head.append(vPill, titleSpan);
+
+    if (item.diff_headline) {
+      const diffBadge = document.createElement("span");
+      diffBadge.className = "chat-diff-tag";
+      diffBadge.textContent = item.diff_headline;
+      head.appendChild(diffBadge);
+    }
+    if (item.stats && item.stats.nodes) {
+      const statSpan = document.createElement("span");
+      statSpan.className = "chat-stat-meta";
+      statSpan.textContent = `${item.stats.nodes} components · ${item.stats.edges} flows`;
+      head.appendChild(statSpan);
+    }
+    aiBubble.appendChild(head);
+
+    if (item.summary) {
+      const sumP = document.createElement("p");
+      sumP.className = "chat-ai-summary";
+      sumP.textContent = item.summary;
+      aiBubble.appendChild(sumP);
+    }
+
+    if (item.change_notes && item.change_notes.length > 0) {
+      const ul = document.createElement("ul");
+      ul.className = "chat-ai-notes";
+      item.change_notes.slice(0, 3).forEach((note) => {
+        const li = document.createElement("li");
+        li.textContent = note;
+        ul.appendChild(li);
+      });
+      aiBubble.appendChild(ul);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "chat-ai-actions";
+    if (isCurrent) {
+      const activeTag = document.createElement("span");
+      activeTag.className = "chat-turn-active-tag";
+      activeTag.textContent = "● Viewing on canvas";
+      actions.appendChild(activeTag);
+    } else {
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "chat-action-chip";
+      openBtn.textContent = `View v${item.version} diagram`;
+      openBtn.onclick = () => openGenerationById(item.id);
+      actions.appendChild(openBtn);
+    }
+
+    if (prevItem) {
+      const cmpBtn = document.createElement("button");
+      cmpBtn.type = "button";
+      cmpBtn.className = "chat-action-chip";
+      cmpBtn.textContent = `⇄ Compare v${prevItem.version} → v${item.version}`;
+      cmpBtn.onclick = async () => {
+        if (!state.currentRecord || state.currentRecord.id !== item.id) {
+          await openGenerationById(item.id);
+        }
+        const bSel = $("compareBaseSelect");
+        const tSel = $("compareTargetSelect");
+        if (bSel && tSel) {
+          bSel.value = prevItem.id;
+          tSel.value = item.id;
+          await loadComparison(prevItem.id, item.id);
+        }
+        activateOutputTab("compare");
+        $("resultsSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+      actions.appendChild(cmpBtn);
+    }
+
+    aiBubble.appendChild(actions);
+    aiRow.append(avatar, aiBubble);
+    thread.appendChild(aiRow);
+  }
+}
+
 async function loadLineage(rec) {
   const bar = $("lineageBar");
   const chips = $("lineageChips");
@@ -770,12 +1429,14 @@ async function loadLineage(rec) {
     const res = await fetch(`/api/generations/${encodeURIComponent(rec.id)}/lineage`);
     if (!res.ok) {
       bar.classList.add("hidden");
+      renderChatThread(rec, []);
       populateCompareSelectors(rec, []);
       return;
     }
     const data = await res.json();
     const items = data.items || [];
     state.lineageItems = items;
+    renderChatThread(rec, items);
     populateCompareSelectors(rec, items);
     if (items.length <= 1) {
       bar.classList.add("hidden");
@@ -812,6 +1473,7 @@ async function loadLineage(rec) {
     });
   } catch {
     bar.classList.add("hidden");
+    renderChatThread(rec, []);
   }
 }
 
@@ -1003,12 +1665,17 @@ function renderMemoryTrail(rec) {
 
 async function displayRecord(rec) {
   state.currentRecord = rec;
+  const hero = $("welcomeHero");
+  if (hero) hero.classList.add("hidden");
+  const expDd = $("exportDropdown");
+  if (expDd) expDd.open = false;
   $("resultsSection").classList.remove("hidden");
   $("resultTitle").textContent = rec.title;
-  $("resultMeta").textContent = `v${rec.version || 1} · ${rec.provider_format} · ${rec.model} · ${rec.id}`;
+  $("resultMeta").textContent = `v${rec.version || 1} · ${rec.model}`;
   setRefineMode(rec);
   renderDiffSummaryCard(rec);
   renderReasoningCard(rec);
+  renderOverview(rec);
   renderMemoryTrail(rec);
   loadLineage(rec);
 
@@ -1073,8 +1740,12 @@ async function displayRecord(rec) {
 
   $("specJsonEditor").value = JSON.stringify(rec.spec, null, 2);
 
+  const curRoot = rec.root_id || rec.id;
   document.querySelectorAll(".history-item").forEach((el) => {
-    el.classList.toggle("active", el.dataset.id === rec.id);
+    el.classList.toggle("active", el.dataset.rootId === curRoot || el.dataset.id === rec.id);
+  });
+  document.querySelectorAll(".history-v-pill").forEach((el) => {
+    el.classList.toggle("is-current", el.dataset.id === rec.id);
   });
 }
 
@@ -1084,68 +1755,113 @@ async function refreshHistory() {
   const list = $("historyList");
   list.innerHTML = "";
   if (!data.items || data.items.length === 0) {
-    list.innerHTML = '<div class="empty-note">No generated diagrams yet.</div>';
+    list.innerHTML = '<div class="empty-note">No conversations yet.</div>';
     return;
   }
-  for (const item of data.items) {
-    const row = document.createElement("div");
-    row.className = "history-item";
-    row.dataset.id = item.id;
-    if (state.currentRecord && state.currentRecord.id === item.id) {
-      row.classList.add("active");
-    }
 
-    const left = document.createElement("div");
-    const titleRow = document.createElement("div");
-    titleRow.className = "history-title-row";
+  // Group generations into chat threads by root_id (preserving newest-first thread order)
+  const threadsMap = new Map();
+  for (const item of data.items) {
+    const rootId = item.root_id || item.id;
+    if (!threadsMap.has(rootId)) {
+      threadsMap.set(rootId, []);
+    }
+    threadsMap.get(rootId).push(item);
+  }
+
+  for (const [rootId, versions] of threadsMap.entries()) {
+    const asc = [...versions].sort((a, b) => (a.version || 1) - (b.version || 1));
+    const latest = asc[asc.length - 1];
+    const isThreadActive =
+      state.currentRecord &&
+      ((state.currentRecord.root_id || state.currentRecord.id) === rootId ||
+        versions.some((v) => v.id === state.currentRecord.id));
+
+    const row = document.createElement("div");
+    row.className = "history-item" + (isThreadActive ? " active" : "");
+    row.dataset.id = latest.id;
+    row.dataset.rootId = rootId;
+
+    const top = document.createElement("div");
+    top.className = "history-top-row";
+
     const title = document.createElement("div");
     title.className = "history-title";
-    title.textContent = item.title;
-    const vTag = document.createElement("span");
-    vTag.className = "version-tag";
-    vTag.textContent = `v${item.version || 1}`;
-    titleRow.append(vTag, title);
-    const meta = document.createElement("div");
-    meta.className = "history-meta";
-    meta.textContent = `${item.provider_format || "manual"} · ${item.model || ""}`;
-    left.append(titleRow, meta);
+    title.textContent = latest.title;
+
+    const activeVerInThread =
+      (isThreadActive && state.currentRecord && versions.find((v) => v.id === state.currentRecord.id)) ||
+      latest;
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "btn btn-ghost btn-compact";
-    del.textContent = "Delete";
+    del.className = "history-del-btn";
+    del.textContent = "×";
+    del.title = `Delete v${activeVerInThread.version || 1}`;
+    del.setAttribute("aria-label", `Delete v${activeVerInThread.version || 1}`);
     del.onclick = async (ev) => {
       ev.stopPropagation();
-      await fetch(`/api/generations/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-      if (state.refineParent && state.refineParent.id === item.id) {
-        setRefineMode(null);
-      }
-      if (state.currentRecord && state.currentRecord.id === item.id) {
-        state.currentRecord = null;
-        $("resultsSection").classList.add("hidden");
+      const targetId =
+        state.currentRecord && versions.some((v) => v.id === state.currentRecord.id)
+          ? state.currentRecord.id
+          : latest.id;
+      await fetch(`/api/generations/${encodeURIComponent(targetId)}`, { method: "DELETE" });
+      const remaining = versions.filter((v) => v.id !== targetId);
+      if (state.currentRecord && state.currentRecord.id === targetId) {
+        if (remaining.length > 0) {
+          await openGenerationById(remaining[remaining.length - 1].id);
+        } else {
+          startNewChat();
+        }
       } else if (state.currentRecord) {
         loadLineage(state.currentRecord);
       }
       await refreshHistory();
     };
 
+    top.append(title, del);
+
+    const bottom = document.createElement("div");
+    bottom.className = "history-bottom-row";
+
+    const vGroup = document.createElement("div");
+    vGroup.className = "history-v-group";
+    for (const v of asc) {
+      const vp = document.createElement("button");
+      vp.type = "button";
+      vp.className =
+        "history-v-pill" +
+        (state.currentRecord && state.currentRecord.id === v.id ? " is-current" : "");
+      vp.dataset.id = v.id;
+      vp.textContent = `v${v.version || 1}`;
+      vp.title = `Open v${v.version || 1} — ${v.title}`;
+      vp.onclick = async (ev) => {
+        ev.stopPropagation();
+        await openGenerationById(v.id);
+      };
+      vGroup.appendChild(vp);
+    }
+
+    const meta = document.createElement("span");
+    meta.className = "history-meta";
+    meta.textContent = latest.model || latest.provider_format || "";
+
+    bottom.append(vGroup, meta);
+    row.append(top, bottom);
+
     row.onclick = async () => {
-      await openGenerationById(item.id);
+      await openGenerationById(latest.id);
     };
 
-    row.append(left, del);
     list.appendChild(row);
   }
 }
 
 async function init() {
-  $("navNewDiagramBtn").onclick = () => {
-    setRefineMode(null);
-    $("promptInput").value = "";
-    state.referenceImages = [];
-    renderReferencePreviews();
-    $("promptInput").focus();
-  };
+  $("navNewDiagramBtn").onclick = startNewChat;
+  if ($("sidebarNewChatBtn")) $("sidebarNewChatBtn").onclick = startNewChat;
+  if ($("railNewChatBtn")) $("railNewChatBtn").onclick = startNewChat;
+  $("modelInput").addEventListener("input", syncModelIndicators);
 
   document.querySelectorAll(".seg-btn[data-format]").forEach((btn) => {
     btn.onclick = () => {
@@ -1287,14 +2003,18 @@ async function init() {
     }
   };
 
-  document.querySelectorAll(".chip[data-example]").forEach((btn) => {
+  document.querySelectorAll("[data-example]").forEach((btn) => {
     btn.onclick = () => {
       $("promptInput").value = EXAMPLES[btn.dataset.example] || "";
+      autoResizePrompt();
+      $("promptInput").focus();
     };
   });
   document.querySelectorAll(".chip[data-refine-example]").forEach((btn) => {
     btn.onclick = () => {
       $("promptInput").value = btn.dataset.refineExample || "";
+      autoResizePrompt();
+      $("promptInput").focus();
     };
   });
 
@@ -1359,19 +2079,57 @@ async function init() {
     }
   });
 
-  $("newDiagramBtn").onclick = () => {
-    setRefineMode(null);
-    $("promptInput").value = "";
-    state.referenceImages = [];
-    renderReferencePreviews();
-    $("promptInput").focus();
-  };
+  $("newDiagramBtn").onclick = startNewChat;
   $("refineThisBtn").onclick = () => {
     if (state.currentRecord) {
       setRefineMode(state.currentRecord);
       $("promptInput").focus();
     }
   };
+
+  // Auto-expanding chat textarea + Enter to send (Shift+Enter for newline)
+  promptInput.addEventListener("input", autoResizePrompt);
+  promptInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+      ev.preventDefault();
+      if (!$("generateBtn").disabled) {
+        $("generateBtn").click();
+      }
+    }
+  });
+
+  // Options popover (Language, Title override, Legend, Edited Spec)
+  const optsBtn = $("composerOptsBtn");
+  const optsPop = $("composerOptsPopover");
+  if (optsBtn && optsPop) {
+    optsBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      const willOpen = optsPop.classList.contains("hidden");
+      optsPop.classList.toggle("hidden", !willOpen);
+      optsBtn.setAttribute("aria-expanded", String(willOpen));
+    };
+    ["langSelect", "titleInput", "legendChk", "useEditedSpecChk"].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener("change", updateComposerOptionsBadge);
+        el.addEventListener("input", updateComposerOptionsBadge);
+      }
+    });
+    updateComposerOptionsBadge();
+  }
+
+  document.addEventListener("click", (ev) => {
+    if (optsPop && !optsPop.classList.contains("hidden")) {
+      if (!ev.target.closest(".chat-opts-wrap")) {
+        optsPop.classList.add("hidden");
+        if (optsBtn) optsBtn.setAttribute("aria-expanded", "false");
+      }
+    }
+    const expDd = $("exportDropdown");
+    if (expDd && expDd.open && !ev.target.closest("#exportDropdown")) {
+      expDd.open = false;
+    }
+  });
 
   $("generateBtn").onclick = async () => {
     const statusEl = $("generateStatus");
@@ -1441,6 +2199,7 @@ async function init() {
       if (!res.ok) throw new Error(formatApiError(body, "Generation failed"));
       hideStatus(statusEl);
       $("promptInput").value = "";
+      autoResizePrompt();
       state.referenceImages = [];
       renderReferencePreviews();
       await displayRecord(body);
@@ -1459,12 +2218,24 @@ async function init() {
   };
 
   document.querySelectorAll(".tab").forEach((tab) => {
-    tab.onclick = () => activateOutputTab(tab.dataset.tab);
+    tab.onclick = () => {
+      // clicking Compare again switches comparison off
+      if (tab.dataset.tab === "compare" && tab.classList.contains("active")) {
+        activateOutputTab(state.prevTab && state.prevTab !== "compare" ? state.prevTab : "html");
+      } else {
+        activateOutputTab(tab.dataset.tab);
+      }
+    };
   });
 
+  const leaveCompare = () =>
+    activateOutputTab(state.prevTab && state.prevTab !== "compare" ? state.prevTab : "html");
   $("jumpCompareBtn").onclick = () => {
-    activateOutputTab("compare");
+    const active = document.querySelector(".tab.active");
+    if (active && active.dataset.tab === "compare") leaveCompare();
+    else activateOutputTab("compare");
   };
+  $("closeCompareBtn").onclick = leaveCompare;
 
   $("compareBaseSelect").onchange = () => {
     loadComparison($("compareBaseSelect").value, $("compareTargetSelect").value);
@@ -1485,7 +2256,7 @@ async function init() {
   $("htmlPreviewFrame").addEventListener("load", applyIframeTheme);
   $("previewThemeToggleBtn").onclick = () => {
     state.previewDark = !state.previewDark;
-    $("previewThemeToggleBtn").textContent = state.previewDark ? "Preview: Dark" : "Preview: Light";
+    $("previewThemeToggleBtn").textContent = state.previewDark ? "Theme: Dark" : "Theme: Light";
     applyIframeTheme();
   };
 
@@ -1552,8 +2323,17 @@ async function init() {
 
   // Collapsible fixed sidebar
   const STORAGE_SIDEBAR_KEY = "wsd_sidebar_collapsed_v1";
-  const applySidebar = (collapsed) => {
-    $("workspaceGrid").classList.toggle("sidebar-collapsed", collapsed);
+  let layoutAnimTimer = null;
+  const applySidebar = (collapsed, animate = false) => {
+    const grid = $("workspaceGrid");
+    if (animate) {
+      grid.classList.remove("layout-anim");
+      void grid.offsetWidth;
+      grid.classList.add("layout-anim");
+      clearTimeout(layoutAnimTimer);
+      layoutAnimTimer = setTimeout(() => grid.classList.remove("layout-anim"), 300);
+    }
+    grid.classList.toggle("sidebar-collapsed", collapsed);
     const btn = $("sidebarToggleBtn");
     btn.setAttribute("aria-expanded", String(!collapsed));
     btn.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Minimize sidebar");
@@ -1564,14 +2344,28 @@ async function init() {
   };
   applySidebar(localStorage.getItem(STORAGE_SIDEBAR_KEY) === "1");
   $("sidebarToggleBtn").onclick = () =>
-    applySidebar(!$("workspaceGrid").classList.contains("sidebar-collapsed"));
+    applySidebar(!$("workspaceGrid").classList.contains("sidebar-collapsed"), true);
   document.querySelectorAll("[data-rail-target]").forEach((b) => {
     b.onclick = () => {
-      applySidebar(false);
+      applySidebar(false, true);
       const target = $(b.dataset.railTarget);
+      if (target && target.tagName === "DETAILS") target.open = true;
       setTimeout(() => target && target.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
     };
   });
+  if ($("composerModelBtn")) {
+    $("composerModelBtn").onclick = () => {
+      applySidebar(false, true);
+      const prov = $("providerSection");
+      if (prov && prov.tagName === "DETAILS") prov.open = true;
+      setTimeout(() => {
+        if (prov) prov.scrollIntoView({ block: "start", behavior: "smooth" });
+        if ($("modelInput")) $("modelInput").focus();
+      }, 60);
+    };
+  }
+  setRefineMode(state.refineParent);
+  syncModelIndicators();
 
   // Regenerate current diagram as a new tracked version
   $("regenerateBtn").onclick = async () => {
@@ -1622,5 +2416,155 @@ async function init() {
     }
   };
 }
+
+// ---------- Image lightbox (zoom + pan, no new tab) ----------
+(function setupLightbox() {
+  const box = document.getElementById("lightbox");
+  const stage = document.getElementById("lightboxStage");
+  const img = document.getElementById("lightboxImg");
+  const levelBtn = document.getElementById("lbZoomLevel");
+  const view = { scale: 1, x: 0, y: 0, fit: 1 };
+  let raf = 0;
+  let lastFocus = null;
+
+  const paint = () => {
+    raf = 0;
+    img.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})`;
+    levelBtn.textContent = `${Math.round((view.scale / view.fit) * 100)}%`;
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(paint);
+  };
+  const fit = () => {
+    const sw = stage.clientWidth;
+    const sh = stage.clientHeight;
+    const iw = img.naturalWidth || 1;
+    const ih = img.naturalHeight || 1;
+    view.fit = Math.min(sw / iw, sh / ih, 1) * 0.96;
+    view.scale = view.fit;
+    view.x = (sw - iw * view.scale) / 2;
+    view.y = (sh - ih * view.scale) / 2;
+    schedule();
+  };
+  const zoomAt = (factor, cx, cy) => {
+    const next = Math.min(Math.max(view.scale * factor, view.fit * 0.5), 12);
+    const k = next / view.scale;
+    view.x = cx - (cx - view.x) * k;
+    view.y = cy - (cy - view.y) * k;
+    view.scale = next;
+    schedule();
+  };
+  const center = () => [stage.clientWidth / 2, stage.clientHeight / 2];
+
+  const open = (src, title) => {
+    lastFocus = document.activeElement;
+    document.getElementById("lightboxTitle").textContent = title || "";
+    box.classList.remove("hidden");
+    requestAnimationFrame(() => box.classList.add("open"));
+    document.body.classList.add("no-scroll");
+    img.onload = fit;
+    img.src = src;
+    if (img.complete && img.naturalWidth) fit();
+    document.getElementById("lbClose").focus();
+  };
+  const close = () => {
+    box.classList.remove("open");
+    document.body.classList.remove("no-scroll");
+    setTimeout(() => {
+      if (!box.classList.contains("open")) {
+        box.classList.add("hidden");
+        img.removeAttribute("src");
+      }
+    }, 180);
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  };
+
+  document.addEventListener("click", (ev) => {
+    const a = ev.target.closest(".compare-card > a, #tab-png .preview-box img, .chat-ref-thumb, #lightboxTrigger");
+    if (!a) return;
+    ev.preventDefault();
+    const image = a.tagName === "IMG" ? a : a.querySelector("img");
+    if (!image || !image.src) return;
+    const card = a.closest(".compare-card");
+    const title = card
+      ? `${card.querySelector(".pill").textContent} — ${card.querySelector(".compare-card-title").textContent}`
+      : (a.closest(".preview-box")?.querySelector(".preview-label")?.textContent || "");
+    open(image.src.split("?")[0], title);
+  });
+
+  stage.addEventListener(
+    "wheel",
+    (ev) => {
+      ev.preventDefault();
+      const r = stage.getBoundingClientRect();
+      const factor = Math.exp(-ev.deltaY * (ev.ctrlKey ? 0.01 : 0.0018));
+      zoomAt(factor, ev.clientX - r.left, ev.clientY - r.top);
+    },
+    { passive: false }
+  );
+
+  const pointers = new Map();
+  let pinchDist = 0;
+  stage.addEventListener("pointerdown", (ev) => {
+    stage.setPointerCapture(ev.pointerId);
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    stage.classList.add("grabbing");
+    if (pointers.size === 2) {
+      const [p1, p2] = [...pointers.values()];
+      pinchDist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+    }
+  });
+  stage.addEventListener("pointermove", (ev) => {
+    const prev = pointers.get(ev.pointerId);
+    if (!prev) return;
+    const cur = { x: ev.clientX, y: ev.clientY };
+    pointers.set(ev.pointerId, cur);
+    if (pointers.size === 2) {
+      const [p1, p2] = [...pointers.values()];
+      const d = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+      if (pinchDist) {
+        const r = stage.getBoundingClientRect();
+        zoomAt(d / pinchDist, (p1.x + p2.x) / 2 - r.left, (p1.y + p2.y) / 2 - r.top);
+      }
+      pinchDist = d;
+    } else {
+      view.x += cur.x - prev.x;
+      view.y += cur.y - prev.y;
+      schedule();
+    }
+  });
+  const endPointer = (ev) => {
+    pointers.delete(ev.pointerId);
+    pinchDist = 0;
+    if (!pointers.size) stage.classList.remove("grabbing");
+  };
+  stage.addEventListener("pointerup", endPointer);
+  stage.addEventListener("pointercancel", endPointer);
+  stage.addEventListener("dblclick", (ev) => {
+    const r = stage.getBoundingClientRect();
+    if (view.scale > view.fit * 1.05) fit();
+    else zoomAt((2.5 * view.fit) / view.scale, ev.clientX - r.left, ev.clientY - r.top);
+  });
+
+  document.getElementById("lbZoomIn").onclick = () => zoomAt(1.3, ...center());
+  document.getElementById("lbZoomOut").onclick = () => zoomAt(1 / 1.3, ...center());
+  document.getElementById("lbFit").onclick = fit;
+  levelBtn.onclick = () => {
+    const [cx, cy] = center();
+    zoomAt(1 / view.scale, cx, cy); // actual size (100% of pixels)
+  };
+  document.getElementById("lbClose").onclick = close;
+  box.addEventListener("click", (ev) => {
+    if (ev.target === box) close();
+  });
+  window.addEventListener("resize", () => !box.classList.contains("hidden") && fit());
+  document.addEventListener("keydown", (ev) => {
+    if (box.classList.contains("hidden")) return;
+    if (ev.key === "Escape") close();
+    else if (ev.key === "+" || ev.key === "=") zoomAt(1.3, ...center());
+    else if (ev.key === "-") zoomAt(1 / 1.3, ...center());
+    else if (ev.key === "0") fit();
+  });
+})();
 
 init();

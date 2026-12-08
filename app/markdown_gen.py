@@ -67,6 +67,9 @@ def generate_markdown(spec: DiagramSpec, meta: dict, manifest: dict) -> str:
             "",
         ])
 
+    if spec.business_summary.strip():
+        lines.extend(["## In Plain Words", "", spec.business_summary.strip(), ""])
+
     if spec.reasoning.strip() or spec.change_notes:
         lines.extend(["## AI Reasoning", ""])
         if spec.reasoning.strip():
@@ -85,6 +88,9 @@ def generate_markdown(spec: DiagramSpec, meta: dict, manifest: dict) -> str:
                     lines.append(text)
                 else:
                     lines.append(f"- {text}")
+                idx = spec.key_flows.index(flow)
+                if idx < len(spec.flow_reasons) and spec.flow_reasons[idx].strip():
+                    lines.append(f"  - *Why:* {spec.flow_reasons[idx].strip()}")
         lines.append("")
 
     if spec.groups:
@@ -102,13 +108,13 @@ def generate_markdown(spec: DiagramSpec, meta: dict, manifest: dict) -> str:
     lines.extend([
         "## Components",
         "",
-        "| Component | Role | Group | Icon Key |",
-        "|---|---|---|---|",
+        "| Component | Role | What it does | Why chosen | Group | Icon Key |",
+        "|---|---|---|---|---|---|",
     ])
     for n in spec.nodes:
         grp_lbl = groups_by_id.get(n.group_id or "", "—")
         lines.append(
-            f"| {_esc_md(n.name)} | {_esc_md(n.role or '—')} | {_esc_md(grp_lbl)} | `{_esc_md(n.icon)}` |"
+            f"| {_esc_md(n.name)} | {_esc_md(n.role or '—')} | {_esc_md(n.description or '—')} | {_esc_md(n.reason or '—')} | {_esc_md(grp_lbl)} | `{_esc_md(n.icon)}` |"
         )
     lines.append("")
 
