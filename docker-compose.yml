@@ -1,0 +1,19 @@
+services:
+  horus:
+    build: .
+    image: horus:latest
+    container_name: horus
+    restart: unless-stopped
+    init: true
+    shm_size: "1gb"
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./outputs:/app/outputs
+      - horus_icon_cache:/app/app/icon_cache
+
+volumes:
+  horus_icon_cache:

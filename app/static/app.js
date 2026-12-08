@@ -39,6 +39,7 @@ const EXAMPLES = {
 
 const STORAGE_PROFILES_KEY = "wsd_llm_profiles_v1";
 const STORAGE_LAST_CFG_KEY = "wsd_llm_last_cfg_v1";
+const STORAGE_ENV_FP_KEY = "wsd_env_fingerprint_v1";
 const MAX_REF_IMAGES = 4;
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
@@ -115,7 +116,52 @@ function updateRefineThisButton() {
   btn.classList.toggle("hidden", !show);
 }
 
-function getLLMConfigFromForm() {
+function envFingerprint(defaults) {
+  return [
+    defaults.provider_format || "",
+    defaults.base_url || "",
+    defaults.model || "",
+    defaults.anthropic_version || "",
+    defaults.temperature ?? "",
+    defaults.max_tokens ?? "",
+    defaults.has_server_api_key ? "1" : "0",
+  ].join("|");
+}
+
+function formatApiError(body, fallback) {
+  if (!body || typeof body !== "object") return fallback;
+  const d = body.detail;
+  if (typeof d === "string" && d.trim()) return d;
+  if (Array.isArray(d)) {
+    const parts = d.map((item) => {
+      if (typeof item === "string") return item;
+      if (item && typeof item === "object") {
+        const loc = Array.isArray(item.loc)
+          ? item.loc.filter((x) => x !== "body").join(".")
+          : "";
+        return loc ? `${loc}: ${item.msg || JSON.stringify(item)}` : item.msg || JSON.stringify(item);
+      }
+      return String(item);
+    });
+    if (parts.length > 0) return parts.join(" | ");
+  }
+  if (d && typeof d === "object") {
+    return d.message || JSON.stringify(d);
+  }
+  return body.message || fallback;
+}
+
+function getLLMConfigFromForm({ requireFields = true } = {}) {
+  const baseUrl = $("baseUrlInput").value.trim();
+  const model = $("modelInput").value.trim();
+  if (requireFields) {
+    if (!baseUrl) {
+      throw new Error("Base URL is required (click 'Load .env' or enter your endpoint URL).");
+    }
+    if (!model) {
+      throw new Error("Model name is required.");
+    }
+  }
   let extraHeaders = {};
   const rawHeaders = $("extraHeadersInput").value.trim();
   if (rawHeaders) {
@@ -127,10 +173,10 @@ function getLLMConfigFromForm() {
   }
   return {
     provider_format: state.providerFormat,
-    base_url: $("baseUrlInput").value.trim(),
+    base_url: baseUrl,
     api_key: $("apiKeyInput").value,
     use_server_key: $("useServerKeyChk").checked,
-    model: $("modelInput").value.trim(),
+    model,
     temperature: parseFloat($("tempInput").value || "0.2"),
     max_tokens: parseInt($("maxTokensInput").value || "8192", 10),
     anthropic_version: $("anthropicVersionInput").value.trim() || "2023-06-01",
@@ -141,7 +187,14 @@ function getLLMConfigFromForm() {
 
 function applyLLMConfigToForm(cfg) {
   if (!cfg) return;
-  if (cfg.provider_format) setProviderFormat(cfg.provider_format);
+  if (cfg.provider_format) {
+    setProviderFormat(cfg.provider_format);
+    const presetSel = $("presetSelect");
+    if (presetSel) {
+      presetSel.value =
+        cfg.provider_format === "anthropic" ? "custom_anthropic" : "custom_openai";
+    }
+  }
   if (cfg.base_url !== undefined) $("baseUrlInput").value = cfg.base_url;
   if (cfg.model !== undefined) $("modelInput").value = cfg.model;
   if (cfg.api_key !== undefined) $("apiKeyInput").value = cfg.api_key;
@@ -157,7 +210,7 @@ function applyLLMConfigToForm(cfg) {
 
 function persistLastConfig() {
   try {
-    const cfg = getLLMConfigFromForm();
+    const cfg = getLLMConfigFromForm({ requireFields: false });
     const safeCfg = { ...cfg, api_key: "" };
     localStorage.setItem(STORAGE_LAST_CFG_KEY, JSON.stringify(safeCfg));
   } catch {
@@ -841,6 +894,7 @@ async function init() {
     $("toggleKeyBtn").textContent = isPass ? "Hide" : "Show";
   };
 
+  let envDefaults = null;
   try {
     const [hRes, dRes] = await Promise.all([
       fetch("/api/health"),
@@ -856,10 +910,10 @@ async function init() {
       hb.className = "pill pill-err";
     }
 
-    const defaults = await dRes.json();
-    applyLLMConfigToForm(defaults);
-    $("serverKeyStatus").textContent = defaults.has_server_api_key ? "(configured)" : "(empty)";
-    if (defaults.has_server_api_key) {
+    envDefaults = await dRes.json();
+    applyLLMConfigToForm(envDefaults);
+    $("serverKeyStatus").textContent = envDefaults.has_server_api_key ? "(configured)" : "(empty)";
+    if (envDefaults.has_server_api_key) {
       $("useServerKeyChk").checked = true;
     }
   } catch {
@@ -868,11 +922,43 @@ async function init() {
   }
 
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_LAST_CFG_KEY) || "null");
-    if (saved) applyLLMConfigToForm(saved);
+    const curFp = envDefaults ? envFingerprint(envDefaults) : null;
+    const prevFp = localStorage.getItem(STORAGE_ENV_FP_KEY);
+    if (curFp && curFp !== prevFp) {
+      // .env changed (or first load with env fingerprint): prefer fresh .env defaults
+      localStorage.setItem(STORAGE_ENV_FP_KEY, curFp);
+      localStorage.removeItem(STORAGE_LAST_CFG_KEY);
+    } else {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_LAST_CFG_KEY) || "null");
+      if (saved) {
+        if (!saved.base_url && envDefaults && envDefaults.base_url) {
+          saved.base_url = envDefaults.base_url;
+        }
+        if (!saved.model && envDefaults && envDefaults.model) {
+          saved.model = envDefaults.model;
+        }
+        applyLLMConfigToForm(saved);
+      }
+    }
   } catch {
     // ignore
   }
+
+  $("resetEnvBtn").onclick = async () => {
+    const box = $("testResultBox");
+    try {
+      const res = await fetch("/api/config/defaults");
+      const defaults = await res.json();
+      localStorage.removeItem(STORAGE_LAST_CFG_KEY);
+      localStorage.setItem(STORAGE_ENV_FP_KEY, envFingerprint(defaults));
+      applyLLMConfigToForm({ ...defaults, api_key: "" });
+      $("useServerKeyChk").checked = !!defaults.has_server_api_key;
+      $("serverKeyStatus").textContent = defaults.has_server_api_key ? "(configured)" : "(empty)";
+      showStatus(box, `Loaded .env defaults (${defaults.provider_format} · ${defaults.model}).`, "ok");
+    } catch (e) {
+      showStatus(box, `Failed to load .env defaults: ${e.message}`, "err");
+    }
+  };
 
   renderProfiles();
   await refreshHistory();
@@ -913,7 +999,7 @@ async function init() {
         body: JSON.stringify({ llm: cfg }),
       });
       const body = await res.json();
-      if (!res.ok) throw new Error(body.detail || "Connection failed");
+      if (!res.ok) throw new Error(formatApiError(body, "Connection failed"));
       showStatus(
         box,
         `Connected (${body.latency_ms} ms) to ${body.endpoint} — reply: "${body.reply}"`,
@@ -1077,7 +1163,7 @@ async function init() {
         signal: abortCtrl.signal,
       });
       const body = await res.json();
-      if (!res.ok) throw new Error(body.detail || "Generation failed");
+      if (!res.ok) throw new Error(formatApiError(body, "Generation failed"));
       hideStatus(statusEl);
       $("promptInput").value = "";
       state.referenceImages = [];
@@ -1160,7 +1246,7 @@ async function init() {
         }),
       });
       const body = await res.json();
-      if (!res.ok) throw new Error(body.detail || "Re-render failed");
+      if (!res.ok) throw new Error(formatApiError(body, "Re-render failed"));
       hideStatus(statusEl);
       await displayRecord(body);
       await refreshHistory();

@@ -599,3 +599,40 @@ def test_generate_with_reference_image_api(tmp_path: Path, monkeypatch):
         assert ref_resp.content.startswith(b"\x89PNG")
 
     shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+def test_dynamic_env_reload(tmp_path: Path, monkeypatch):
+    from app import config as app_config
+
+    fake_env = tmp_path / ".env"
+    fake_env.write_text(
+        "LLM_PROVIDER_FORMAT=anthropic\n"
+        "LLM_BASE_URL=https://env-proxy.example/anthropic\n"
+        "LLM_MODEL=claude-test-v1\n"
+        "LLM_API_KEY=env-secret-123\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_config, "ENV_FILE", fake_env)
+    for k in ("LLM_PROVIDER_FORMAT", "LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+
+    d1 = app_config.get_env_defaults()
+    assert d1["provider_format"] == "anthropic"
+    assert d1["base_url"] == "https://env-proxy.example/anthropic"
+    assert d1["model"] == "claude-test-v1"
+    assert d1["has_server_api_key"] is True
+    assert app_config.resolve_api_key("", use_server_key=True) == "env-secret-123"
+
+    # Update .env dynamically without restart
+    fake_env.write_text(
+        "LLM_PROVIDER_FORMAT=openai\n"
+        "LLM_BASE_URL=https://updated-proxy.example/v1\n"
+        "LLM_MODEL=gpt-updated\n"
+        "LLM_API_KEY=env-secret-456\n",
+        encoding="utf-8",
+    )
+    d2 = app_config.get_env_defaults()
+    assert d2["provider_format"] == "openai"
+    assert d2["base_url"] == "https://updated-proxy.example/v1"
+    assert d2["model"] == "gpt-updated"
+    assert app_config.resolve_api_key("", use_server_key=True) == "env-secret-456"

@@ -16,7 +16,16 @@ ICON_CACHE_DIR = APP_DIR / "icon_cache"
 OUTPUTS_DIR = ROOT_DIR / "outputs"
 VENDOR_FETCH_ICONS = APP_DIR / "vendor" / "fetch_icons.py"
 
-load_dotenv(ROOT_DIR / ".env")
+ENV_FILE = ROOT_DIR / ".env"
+
+
+def _reload_env() -> None:
+    """Reload .env when present so edits take effect without server restart."""
+    if ENV_FILE.is_file():
+        load_dotenv(ENV_FILE, override=True)
+
+
+_reload_env()
 
 
 def _float_env(name: str, default: float) -> float:
@@ -41,6 +50,7 @@ def _int_env(name: str, default: int) -> int:
 
 def get_env_defaults() -> dict:
     """Return non-secret defaults from environment variables."""
+    _reload_env()
     fmt = os.getenv("LLM_PROVIDER_FORMAT", "openai").strip().lower()
     if fmt not in ("openai", "anthropic"):
         fmt = "openai"
@@ -71,5 +81,6 @@ def resolve_api_key(user_key: str, use_server_key: bool = False) -> str:
     if cleaned:
         return cleaned
     if use_server_key:
+        _reload_env()
         return os.getenv("LLM_API_KEY", "").strip()
     return ""

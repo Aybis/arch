@@ -1,4 +1,4 @@
-# Whiteboard Stack Diagram Studio
+# Horus — Architecture Diagram Studio
 
 A self-contained Web UI & FastAPI application built on the `stack-diagram` and `export_svg.py` pipeline that lets you connect **any custom LLM provider** (in **OpenAI format** or **Anthropic format**) and produces **every output format on every request**:
 
@@ -26,6 +26,35 @@ cp .env.example .env
 ```
 
 Then open [http://127.0.0.1:8080](http://127.0.0.1:8080) in your browser.
+
+---
+
+## Run with Docker
+
+Run Horus in a single command (includes Python, Playwright, headless Chromium, bundled fonts, and persistent `outputs/`):
+
+```bash
+# Optional: create .env for default provider/key
+cp .env.example .env
+
+# Build and start in the background
+docker compose up -d --build
+```
+
+Or build and run with plain `docker`:
+
+```bash
+docker build -t horus:latest .
+docker run -d --name horus --init --shm-size=1g -p 8080:8080 \
+  -v "$(pwd)/outputs:/app/outputs" \
+  -e LLM_PROVIDER_FORMAT=openai \
+  -e LLM_BASE_URL=https://api.openai.com/v1 \
+  -e LLM_API_KEY=your_key_here \
+  -e LLM_MODEL=gpt-4.1-mini \
+  horus:latest
+```
+
+Horus works both with `.env` / environment defaults and with any OpenAI- or Anthropic-format provider configured directly in the browser UI.
 
 ---
 

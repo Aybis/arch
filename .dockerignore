@@ -1,0 +1,25 @@
+# Version control & local Python environments
+.git/
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Never bake secrets into Docker image
+.env
+
+# Generated runtime data & caches
+outputs/*
+!outputs/.gitkeep
+app/icon_cache/
+
+# Pre-existing local diagram artifacts & loose icons
+/icons/
+/diagram-*.html
+/diagram-*.png
+/diagram-*.svg
+/out.html
+/out.png
+/out-dark.png
+tests/
