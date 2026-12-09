@@ -9,8 +9,10 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 SQUARE_CORNERS = (
-    ".scroller{border-radius:0!important;border:none!important}"
-    ".canvas{border-radius:0!important}"
+    ".scroller{border-radius:0!important;border:none!important;background:transparent!important}"
+    "html,body,.canvas{border-radius:0!important;background:transparent!important;background-image:none!important}"
+    ".el{stroke:none!important;stroke-width:0!important}"
+    ".node .name span,.node .role span{background:transparent!important;backdrop-filter:none!important}"
 )
 
 EXTRACTOR_JS = r"""() => {
@@ -424,7 +426,7 @@ def _esc(s: object) -> str:
     return html.escape(str(s), quote=True)
 
 
-def build_svg(data: dict) -> str:
+def build_svg(data: dict, *, transparent: bool = True) -> str:
     """Build a pure, self-contained SVG string from EXTRACTOR_JS geometry data."""
     w, h = data["width"], data["height"]
     out = [
@@ -440,7 +442,7 @@ def build_svg(data: dict) -> str:
         out.append("  </style>")
 
     out.append("  <defs>")
-    if data["hasGrid"]:
+    if not transparent and data["hasGrid"]:
         out.append(
             f'    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">\n'
             f'      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="{_esc(data["gridColor"])}" stroke-width="1"/>\n'
@@ -482,10 +484,11 @@ def build_svg(data: dict) -> str:
 
     out.append("  </defs>")
 
-    # 1. Background
-    out.append(f'  <rect width="{w}" height="{h}" fill="{_esc(data["bgColor"])}"/>')
-    if data["hasGrid"]:
-        out.append(f'  <rect width="{w}" height="{h}" fill="url(#grid)"/>')
+    # 1. Background (omitted when exporting transparent SVG)
+    if not transparent:
+        out.append(f'  <rect width="{w}" height="{h}" fill="{_esc(data["bgColor"])}"/>')
+        if data["hasGrid"]:
+            out.append(f'  <rect width="{w}" height="{h}" fill="url(#grid)"/>')
 
     # 2. Groups
     out.append('  <g id="groups">')
@@ -571,10 +574,14 @@ def build_svg(data: dict) -> str:
             f'stroke-width="{p["strokeWidth"]}"{da}{mk}/>'
         )
     for t in data["edgeTexts"]:
+        halo_attrs = (
+            ""
+            if transparent
+            else f' stroke="{_esc(t["halo"])}" stroke-width="{t["haloWidth"]}" stroke-linejoin="round" paint-order="stroke"'
+        )
         out.append(
             f'    <text x="{t["x"]}" y="{t["y"]}" text-anchor="{_esc(t["anchor"])}" '
-            f'fill="{_esc(t["fill"])}" stroke="{_esc(t["halo"])}" stroke-width="{t["haloWidth"]}" '
-            f'stroke-linejoin="round" paint-order="stroke" '
+            f'fill="{_esc(t["fill"])}"{halo_attrs} '
             f'font-family="{_esc(t["family"])}" font-size="{t["size"]}" '
             f'font-weight="{_esc(t["weight"])}" letter-spacing="{_esc(t["letterSpacing"])}">'
             f'{_esc(t["text"])}</text>'
@@ -735,22 +742,22 @@ def render_all_visuals(html_path: Path, out_dir: Path, scale: float = 2.0) -> di
             page.wait_for_timeout(450)
             page.add_style_tag(content=SQUARE_CORNERS)
 
-            # Light theme PNG + SVG
+            # Light theme PNG + SVG (transparent background)
             page.evaluate("document.documentElement.removeAttribute('data-theme')")
             page.wait_for_timeout(120)
             canvas_el = page.query_selector(".canvas")
             if not canvas_el:
                 raise RuntimeError(f"Missing .canvas element in {src.name}")
-            canvas_el.screenshot(path=str(png_light))
+            canvas_el.screenshot(path=str(png_light), omit_background=True)
             light_data = page.evaluate(EXTRACTOR_JS)
-            svg_light.write_text(build_svg(light_data), encoding="utf-8")
+            svg_light.write_text(build_svg(light_data, transparent=True), encoding="utf-8")
 
-            # Dark theme PNG + SVG
+            # Dark theme PNG + SVG (transparent background)
             page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
             page.wait_for_timeout(120)
-            canvas_el.screenshot(path=str(png_dark))
+            canvas_el.screenshot(path=str(png_dark), omit_background=True)
             dark_data = page.evaluate(EXTRACTOR_JS)
-            svg_dark.write_text(build_svg(dark_data), encoding="utf-8")
+            svg_dark.write_text(build_svg(dark_data, transparent=True), encoding="utf-8")
         finally:
             browser.close()
 

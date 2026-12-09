@@ -18,6 +18,15 @@ VENDOR_FETCH_ICONS = APP_DIR / "vendor" / "fetch_icons.py"
 
 ENV_FILE = ROOT_DIR / ".env"
 
+DEFAULT_CHAT_MODELS: tuple[str, ...] = (
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "claude-sonnet-5.5",
+    "claude-haiku-5.5",
+    "deepseek-v4.1-flash",
+    "glm-5.3-flash",
+)
+
 
 def _reload_env() -> None:
     """Reload .env when present so edits take effect without server restart."""
@@ -62,10 +71,22 @@ def get_env_defaults() -> dict:
     default_model = (
         "claude-3-5-sonnet-latest" if fmt == "anthropic" else "gpt-4.1-mini"
     )
+    active_model = os.getenv("LLM_MODEL", default_model).strip() or default_model
+    extra_models = [
+        m.strip()
+        for m in os.getenv("LLM_MODELS", "").split(",")
+        if m.strip()
+    ]
+    models_list: list[str] = []
+    for m in (*DEFAULT_CHAT_MODELS, *extra_models, active_model):
+        if m and m not in models_list:
+            models_list.append(m)
+
     return {
         "provider_format": fmt,
         "base_url": os.getenv("LLM_BASE_URL", default_url).strip() or default_url,
-        "model": os.getenv("LLM_MODEL", default_model).strip() or default_model,
+        "model": active_model,
+        "available_models": models_list,
         "anthropic_version": os.getenv("LLM_ANTHROPIC_VERSION", "2023-06-01").strip()
         or "2023-06-01",
         "temperature": _float_env("LLM_TEMPERATURE", 0.2),

@@ -43,8 +43,29 @@ const STORAGE_ENV_FP_KEY = "wsd_env_fingerprint_v1";
 const MAX_REF_IMAGES = 4;
 const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
+const BUILTIN_MODELS = [
+  "gpt-6.2-sol",
+  "gpt-6.1-terra",
+  "claude-sonnet-5.5",
+  "claude-haiku-5.5",
+  "deepseek-v4.1-flash",
+  "glm-5.3-flash",
+];
+
+const MODEL_TAGS = {
+  "gpt-6.2-sol": "Flagship",
+  "gpt-6.1-terra": "Balanced",
+  "claude-sonnet-5.5": "Reasoning",
+  "claude-haiku-5.5": "Fast",
+  "deepseek-v4.1-flash": "Flash",
+  "glm-5.3-flash": "Flash",
+};
+
 const state = {
   providerFormat: "openai",
+  activePage: "chat",
+  envDefaults: null,
+  availableModels: [...BUILTIN_MODELS],
   currentRecord: null,
   refineParent: null,
   lineageItems: [],
@@ -61,14 +82,104 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function showWorkspacePage(page) {
+  const isConfig = page === "config";
+  state.activePage = isConfig ? "config" : "chat";
+  const chatView = $("chatWorkspaceView");
+  const cfgView = $("configPageView");
+  if (chatView) chatView.classList.toggle("hidden", isConfig);
+  if (cfgView) cfgView.classList.toggle("hidden", !isConfig);
+  if ($("sidebarConfigBtn")) $("sidebarConfigBtn").classList.toggle("active", isConfig);
+  if ($("railConfigBtn")) $("railConfigBtn").classList.toggle("active", isConfig);
+}
+
+function closeModelMenu() {
+  const menu = $("chatModelMenu");
+  const btn = $("chatModelBtn");
+  if (menu) menu.classList.add("hidden");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function selectActiveModel(modelName) {
+  if (!modelName) return;
+  if ($("modelInput")) $("modelInput").value = modelName;
+  syncModelIndicators();
+  persistLastConfig();
+  closeModelMenu();
+}
+
+function renderModelSelectors() {
+  const listEl = $("chatModelList");
+  const labelEl = $("chatModelLabel");
+  const chipsWrap = $("configModelChips");
+  const curModel = (($("modelInput") && $("modelInput").value.trim()) || state.availableModels[0] || "gpt-6.2-sol");
+
+  const allModels = [...state.availableModels];
+  if (curModel && !allModels.includes(curModel)) {
+    allModels.push(curModel);
+  }
+
+  if (labelEl) {
+    labelEl.textContent = curModel;
+  }
+
+  if (listEl) {
+    listEl.innerHTML = "";
+    for (const m of allModels) {
+      const isSelected = m === curModel;
+      const opt = document.createElement("button");
+      opt.type = "button";
+      opt.role = "option";
+      opt.className = "chat-model-option" + (isSelected ? " is-selected" : "");
+      opt.setAttribute("aria-selected", String(isSelected));
+      opt.dataset.model = m;
+
+      const left = document.createElement("span");
+      left.className = "chat-model-opt-name";
+      left.textContent = m;
+
+      const right = document.createElement("span");
+      right.className = "chat-model-opt-right";
+      const tagText = MODEL_TAGS[m] || "Custom";
+      const tag = document.createElement("span");
+      tag.className = "chat-model-opt-tag";
+      tag.textContent = tagText;
+      right.appendChild(tag);
+
+      if (isSelected) {
+        const chk = document.createElement("span");
+        chk.className = "chat-model-opt-check";
+        chk.innerHTML =
+          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+        right.appendChild(chk);
+      }
+
+      opt.append(left, right);
+      opt.onclick = () => selectActiveModel(m);
+      listEl.appendChild(opt);
+    }
+  }
+
+  if (chipsWrap) {
+    chipsWrap.innerHTML = "";
+    for (const m of state.availableModels) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip config-model-chip" + (m === curModel ? " active" : "");
+      btn.textContent = m;
+      btn.onclick = () => selectActiveModel(m);
+      chipsWrap.appendChild(btn);
+    }
+  }
+}
+
 function syncModelIndicators() {
   const rawModel = ($("modelInput") && $("modelInput").value.trim()) || "";
   const fmt = state.providerFormat === "anthropic" ? "Anthropic" : "OpenAI";
   const label = rawModel || `${fmt} model`;
-  const chipEl = $("composerModelName");
-  if (chipEl) chipEl.textContent = label;
   const sideEl = $("sidebarModelBadge");
-  if (sideEl) sideEl.textContent = rawModel ? rawModel : "Click to configure";
+  if (sideEl) sideEl.textContent = label;
+  renderModelSelectors();
 }
 
 function autoResizePrompt() {
@@ -124,6 +235,10 @@ function setRefineMode(record) {
     refineEx.classList.remove("hidden");
     if (editedRow) editedRow.classList.remove("hidden");
     if (genLbl) genLbl.textContent = `Update v${v + 1}`;
+    if ($("generateBtn")) {
+      $("generateBtn").title = `Update to v${v + 1} (Enter)`;
+      $("generateBtn").setAttribute("aria-label", `Update to v${v + 1}`);
+    }
     promptEl.placeholder =
       `Reply to update v${v} (e.g. "add Redis cache", "move to GCP") — Enter to send, ⌘V to paste image...`;
   } else {
@@ -136,6 +251,10 @@ function setRefineMode(record) {
     $("useEditedSpecChk").checked = false;
     if (editedRow) editedRow.classList.add("hidden");
     if (genLbl) genLbl.textContent = "Send";
+    if ($("generateBtn")) {
+      $("generateBtn").title = "Send message (Enter)";
+      $("generateBtn").setAttribute("aria-label", "Send message");
+    }
     promptEl.placeholder =
       "Describe the architecture you want to build, or paste a diagram image (Enter to send)...";
   }
@@ -144,6 +263,7 @@ function setRefineMode(record) {
 }
 
 function startNewChat() {
+  showWorkspacePage("chat");
   state.currentRecord = null;
   state.lineageItems = [];
   state.showAllChatTurns = false;
@@ -210,11 +330,17 @@ function formatApiError(body, fallback) {
 }
 
 function getLLMConfigFromForm({ requireFields = true } = {}) {
-  const baseUrl = $("baseUrlInput").value.trim();
-  const model = $("modelInput").value.trim();
+  const fallbackUrl = (state.envDefaults && state.envDefaults.base_url) || "";
+  const baseUrl = $("baseUrlInput").value.trim() || fallbackUrl;
+  const selectedChatModel = ($("chatModelLabel") && $("chatModelLabel").textContent.trim()) || "";
+  const model =
+    $("modelInput").value.trim() ||
+    selectedChatModel ||
+    (state.envDefaults && state.envDefaults.model) ||
+    BUILTIN_MODELS[0];
   if (requireFields) {
     if (!baseUrl) {
-      throw new Error("Base URL is required (click 'Load .env' or enter your endpoint URL).");
+      throw new Error("Base URL is required (open AI Config and click 'Load .env' or enter your endpoint URL).");
     }
     if (!model) {
       throw new Error("Model name is required.");
@@ -229,11 +355,14 @@ function getLLMConfigFromForm({ requireFields = true } = {}) {
       throw new Error("Extra Headers must be a valid JSON object.");
     }
   }
+  const userKey = $("apiKeyInput").value;
+  const hasServerKey = !!(state.envDefaults && state.envDefaults.has_server_api_key);
+  const useServerKey = $("useServerKeyChk").checked || (!userKey.trim() && hasServerKey);
   return {
     provider_format: state.providerFormat,
     base_url: baseUrl,
-    api_key: $("apiKeyInput").value,
-    use_server_key: $("useServerKeyChk").checked,
+    api_key: userKey,
+    use_server_key: useServerKey,
     model,
     temperature: parseFloat($("tempInput").value || "0.2"),
     max_tokens: parseInt($("maxTokensInput").value || "8192", 10),
@@ -1144,6 +1273,7 @@ async function loadComparison(baseId, targetId) {
     }
     const data = await res.json();
     const isDark = state.compareTheme === "dark";
+    document.querySelectorAll(".compare-card").forEach((c) => c.classList.toggle("is-dark-preview", isDark));
     const ts = Date.now();
 
     $("compareBaseBadge").textContent = `v${data.base.version}`;
@@ -1358,7 +1488,7 @@ function renderChatThread(rec, lineageItems) {
     avatar.className = "chat-ai-avatar";
     avatar.setAttribute("aria-hidden", "true");
     avatar.innerHTML =
-      '<svg width="16" height="16" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.4"/><circle cx="10" cy="10" r="2.8" fill="currentColor"/></svg>';
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5C6.8 5.2 13.8 4.8 20.5 7.2"/><path d="M3.5 12C6.2 9.2 10 8.5 13.5 9.2C16.8 9.9 19 11.2 21 12C18.5 14 15.2 15.2 11.5 15.2C8 15.2 5.4 14 3.5 12Z"/><circle cx="11.5" cy="12" r="2.1" fill="currentColor" stroke="none"/><path d="M11.5 15.2V20.5"/><path d="M14.8 14.8C16.2 16.4 17 18.8 15.6 20.2"/></svg>';
 
     const aiBubble = document.createElement("div");
     aiBubble.className = "chat-bubble chat-bubble-ai";
@@ -1696,6 +1826,7 @@ function renderMemoryTrail(rec) {
 }
 
 async function displayRecord(rec) {
+  showWorkspacePage("chat");
   state.currentRecord = rec;
   const hero = $("welcomeHero");
   if (hero) hero.classList.add("hidden");
@@ -1893,7 +2024,41 @@ async function init() {
   $("navNewDiagramBtn").onclick = startNewChat;
   if ($("sidebarNewChatBtn")) $("sidebarNewChatBtn").onclick = startNewChat;
   if ($("railNewChatBtn")) $("railNewChatBtn").onclick = startNewChat;
-  $("modelInput").addEventListener("input", syncModelIndicators);
+  if ($("brandHomeLink")) {
+    $("brandHomeLink").onclick = (ev) => {
+      ev.preventDefault();
+      showWorkspacePage("chat");
+    };
+  }
+  if ($("sidebarConfigBtn")) {
+    $("sidebarConfigBtn").onclick = () =>
+      showWorkspacePage(state.activePage === "config" ? "chat" : "config");
+  }
+  if ($("railConfigBtn")) {
+    $("railConfigBtn").onclick = () =>
+      showWorkspacePage(state.activePage === "config" ? "chat" : "config");
+  }
+  if ($("backToChatBtn")) {
+    $("backToChatBtn").onclick = () => showWorkspacePage("chat");
+  }
+  $("modelInput").addEventListener("input", () => {
+    syncModelIndicators();
+    persistLastConfig();
+  });
+  if ($("chatModelBtn") && $("chatModelMenu")) {
+    $("chatModelBtn").onclick = (ev) => {
+      ev.stopPropagation();
+      const willOpen = $("chatModelMenu").classList.contains("hidden");
+      $("chatModelMenu").classList.toggle("hidden", !willOpen);
+      $("chatModelBtn").setAttribute("aria-expanded", String(willOpen));
+    };
+  }
+  if ($("chatModelConfigLink")) {
+    $("chatModelConfigLink").onclick = () => {
+      closeModelMenu();
+      showWorkspacePage("config");
+    };
+  }
 
   document.querySelectorAll(".seg-btn[data-format]").forEach((btn) => {
     btn.onclick = () => {
@@ -1914,7 +2079,11 @@ async function init() {
     const inp = $("apiKeyInput");
     const isPass = inp.type === "password";
     inp.type = isPass ? "text" : "password";
-    $("toggleKeyBtn").textContent = isPass ? "Hide" : "Show";
+    $("toggleKeyBtn").title = isPass ? "Hide API key" : "Show API key";
+    $("toggleKeyBtn").setAttribute("aria-label", isPass ? "Hide API key" : "Show API key");
+    $("toggleKeyBtn").innerHTML = isPass
+      ? '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l14 14M8.5 8.5a2.2 2.2 0 0 0 3 3M5.2 5.9C3.2 7.3 2 10 2 10s3.2 5.5 8 5.5c1.5 0 2.8-.4 4-.9M11.5 4.7c3.9.6 6.5 5.3 6.5 5.3s-.7 1.3-2 2.6"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10s3.2-5.5 8-5.5S18 10 18 10s-3.2 5.5-8 5.5S2 10 2 10Z"/><circle cx="10" cy="10" r="2.2"/></svg>';
   };
 
   let envDefaults = null;
@@ -1934,8 +2103,16 @@ async function init() {
     }
 
     envDefaults = await dRes.json();
+    state.envDefaults = envDefaults;
+    if (Array.isArray(envDefaults.available_models) && envDefaults.available_models.length > 0) {
+      const merged = [...BUILTIN_MODELS];
+      for (const m of envDefaults.available_models) {
+        if (m && !merged.includes(m)) merged.push(m);
+      }
+      state.availableModels = merged;
+    }
     applyLLMConfigToForm(envDefaults);
-    $("serverKeyStatus").textContent = envDefaults.has_server_api_key ? "(configured)" : "(empty)";
+    $("serverKeyStatus").textContent = envDefaults.has_server_api_key ? "(configured & active)" : "(empty)";
     if (envDefaults.has_server_api_key) {
       $("useServerKeyChk").checked = true;
     }
@@ -1959,6 +2136,9 @@ async function init() {
         }
         if (!saved.model && envDefaults && envDefaults.model) {
           saved.model = envDefaults.model;
+        }
+        if (!saved.api_key && envDefaults && envDefaults.has_server_api_key) {
+          saved.use_server_key = true;
         }
         applyLLMConfigToForm(saved);
       }
@@ -2157,6 +2337,9 @@ async function init() {
         if (optsBtn) optsBtn.setAttribute("aria-expanded", "false");
       }
     }
+    if (!ev.target.closest("#chatModelWrap")) {
+      closeModelMenu();
+    }
     const expDd = $("exportDropdown");
     if (expDd && expDd.open && !ev.target.closest("#exportDropdown")) {
       expDd.open = false;
@@ -2289,7 +2472,12 @@ async function init() {
   $("htmlPreviewFrame").addEventListener("load", applyIframeTheme);
   $("previewThemeToggleBtn").onclick = () => {
     state.previewDark = !state.previewDark;
-    $("previewThemeToggleBtn").textContent = state.previewDark ? "Theme: Dark" : "Theme: Light";
+    const btn = $("previewThemeToggleBtn");
+    btn.title = state.previewDark ? "Switch preview to Light" : "Switch preview to Dark";
+    btn.setAttribute("aria-label", btn.title);
+    btn.innerHTML = state.previewDark
+      ? '<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 12.6A6.8 6.8 0 0 1 7.4 3.8a6.8 6.8 0 1 0 8.8 8.8Z"/></svg>'
+      : '<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg>';
     applyIframeTheme();
   };
 
@@ -2378,31 +2566,10 @@ async function init() {
   applySidebar(localStorage.getItem(STORAGE_SIDEBAR_KEY) === "1");
   $("sidebarToggleBtn").onclick = () =>
     applySidebar(!$("workspaceGrid").classList.contains("sidebar-collapsed"), true);
-  document.querySelectorAll("[data-rail-target]").forEach((b) => {
-    b.onclick = () => {
+  if ($("railChatsBtn")) {
+    $("railChatsBtn").onclick = () => {
+      showWorkspacePage("chat");
       applySidebar(false, true);
-      const target = $(b.dataset.railTarget);
-      if (target && target.tagName === "DETAILS") target.open = true;
-      setTimeout(() => scrollContainerTo($("sidebar"), target), 50);
-    };
-  });
-  const provDrawer = $("providerSection");
-  if (provDrawer && provDrawer.tagName === "DETAILS") {
-    provDrawer.addEventListener("toggle", () => {
-      if (provDrawer.open) {
-        setTimeout(() => scrollContainerTo($("sidebar"), provDrawer), 40);
-      }
-    });
-  }
-  if ($("composerModelBtn")) {
-    $("composerModelBtn").onclick = () => {
-      applySidebar(false, true);
-      const prov = $("providerSection");
-      if (prov && prov.tagName === "DETAILS") prov.open = true;
-      setTimeout(() => {
-        scrollContainerTo($("sidebar"), prov);
-        if ($("modelInput")) $("modelInput").focus({ preventScroll: true });
-      }, 60);
     };
   }
   setRefineMode(state.refineParent);

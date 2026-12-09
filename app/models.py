@@ -9,7 +9,7 @@ class LLMConfig(BaseModel):
     provider_format: Literal["openai", "anthropic"] = "openai"
     base_url: str = Field(..., min_length=1)
     api_key: str = ""
-    use_server_key: bool = False
+    use_server_key: bool = True
     model: str = Field(..., min_length=1)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int = Field(default=8192, ge=16, le=65536)

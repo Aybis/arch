@@ -10,8 +10,8 @@ from app.models import DiagramSpec, EdgeSpec, GroupSpec, NodeSpec
 NODE_W = 132
 NODE_H = 100
 TILE_SIZE = 60
-COL_STEP = 228
-ROW_STEP = 204
+COL_STEP = 232
+ROW_STEP = 228
 MARGIN_X = 96
 MARGIN_Y = 88
 
@@ -32,7 +32,8 @@ class PlacedNode:
 
     @property
     def bottom(self) -> float:
-        return self.top_y + NODE_H
+        extra = 16.0 if len((self.spec.name or "").strip()) >= 16 else 0.0
+        return self.top_y + NODE_H + extra
 
 
 @dataclass
@@ -97,23 +98,29 @@ def _compute_group_boxes(
 
         for nid in direct_nodes.get(gid, []):
             pn = placed_nodes[nid]
-            min_x = min(min_x, pn.cx - 90)
-            max_x = max(max_x, pn.cx + 90)
-            min_y = min(min_y, pn.top_y - 48)
-            max_y = max(max_y, pn.top_y + 128)
+            min_x = min(min_x, pn.cx - 92)
+            max_x = max(max_x, pn.cx + 92)
+            min_y = min(min_y, pn.top_y - 54)
+            max_y = max(max_y, pn.bottom + 28)
 
         for cid in children_map.get(gid, []):
             cbox = compute(cid, visiting)
             if cbox:
                 min_x = min(min_x, cbox.x - 28)
                 max_x = max(max_x, cbox.x + cbox.w + 28)
-                min_y = min(min_y, cbox.y - 52)
+                min_y = min(min_y, cbox.y - 54)
                 max_y = max(max_y, cbox.y + cbox.h + 28)
 
         visiting.remove(gid)
 
         if min_x == float("inf"):
             return None
+
+        min_label_w = len((grp.label or "").strip()) * 8.2 + 52.0
+        if (max_x - min_x) < min_label_w:
+            pad = (min_label_w - (max_x - min_x)) / 2.0
+            min_x -= pad
+            max_x += pad
 
         pg = PlacedGroup(
             spec=grp,
@@ -294,7 +301,40 @@ def _path_length(pts: list[tuple[float, float]]) -> float:
     return sum(abs(x1 - x0) + abs(y1 - y0) for (x0, y0), (x1, y1) in zip(pts, pts[1:]))
 
 
-def _route_edge(
+def _count_segment_congestion(
+    pts: list[tuple[float, float]],
+    routed_segments: list[tuple[float, float, float, float]],
+) -> int:
+    """Count parallel-close overlaps and crossings against already-routed edge segments."""
+    penalty = 0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        is_h = abs(x1 - x0) >= abs(y1 - y0)
+        ax1, ax2 = min(x0, x1), max(x0, x1)
+        ay1, ay2 = min(y0, y1), max(y0, y1)
+        for bx0, by0, bx1, by1 in routed_segments:
+            b_is_h = abs(bx1 - bx0) >= abs(by1 - by0)
+            rx1, rx2 = min(bx0, bx1), max(bx0, bx1)
+            ry1, ry2 = min(by0, by1), max(by0, by1)
+            if is_h and b_is_h:
+                overlap_x = min(ax2, rx2) - max(ax1, rx1)
+                if overlap_x > 16 and abs(y0 - by0) < 15:
+                    penalty += 4
+            elif (not is_h) and (not b_is_h):
+                overlap_y = min(ay2, ry2) - max(ay1, ry1)
+                if overlap_y > 16 and abs(x0 - bx0) < 15:
+                    penalty += 4
+            else:
+                # Orthogonal crossing (excluding shared endpoints)
+                if is_h:
+                    if (rx1 - 2) > ax1 and (rx1 + 2) < ax2 and (y0 - 2) > ry1 and (y0 + 2) < ry2:
+                        penalty += 1
+                else:
+                    if (x0 - 2) > rx1 and (x0 + 2) < rx2 and (ry1 - 2) > ay1 and (ry1 + 2) < ay2:
+                        penalty += 1
+    return penalty
+
+
+def _route_edge_with_points(
     edge: EdgeSpec,
     src: PlacedNode,
     dst: PlacedNode,
@@ -304,13 +344,20 @@ def _route_edge(
     pair_total: int,
     src_fan_y: float = 0.0,
     dst_fan_y: float = 0.0,
-) -> tuple[str, tuple[float, float] | None, str]:
-    """Generate an orthogonal SVG path, label (x, y), and text-anchor avoiding node boxes."""
-    obstacles = {
-        nid: (pn.left - 6, pn.top_y - 6, pn.right + 6, pn.bottom + 6)
+    src_fan_x: float = 0.0,
+    dst_fan_x: float = 0.0,
+    routed_segments: list[tuple[float, float, float, float]] | None = None,
+    extra_obstacles: list[tuple[float, float, float, float]] | None = None,
+) -> tuple[str, list[tuple[float, float]], tuple[float, float] | None, str]:
+    """Generate an orthogonal SVG path, polyline points, default label (x, y), and text-anchor."""
+    prev_segs = routed_segments or []
+    obstacles: dict[str, tuple[float, float, float, float]] = {
+        nid: (pn.left - 8, pn.top_y - 8, pn.right + 8, pn.bottom + 8)
         for nid, pn in all_nodes.items()
         if nid not in (src.spec.id, dst.spec.id)
     }
+    for o_idx, o_box in enumerate(extra_obstacles or []):
+        obstacles[f"__extra_{o_idx}"] = o_box
 
     same_row = abs(src.top_y - dst.top_y) <= 20
     same_col = abs(src.cx - dst.cx) <= 20
@@ -319,40 +366,49 @@ def _route_edge(
         going_right = dst.cx > src.cx
         if pair_total <= 1:
             y = src.top_y + 30
-            ly = y - 8
+            ly = y - 9
         elif pair_total == 2:
             if pair_index == 0:
-                y = src.top_y + 20
-                ly = y - 8
+                y = src.top_y + 18
+                ly = y - 9
             else:
                 y = src.top_y + 42
-                ly = y + 14
+                ly = y + 16
         else:
             rel = pair_index - (pair_total - 1) / 2.0
             y = src.top_y + 30 + rel * 16
-            ly = (y - 8) if (pair_index % 2 == 0) else (y + 14)
+            ly = (y - 9) if (pair_index % 2 == 0) else (y + 16)
 
         x1 = (src.cx + 34) if going_right else (src.cx - 34)
         x2 = (dst.cx - 34) if going_right else (dst.cx + 34)
         blocked = any(_segment_hits_box(x1, y, x2, y, box) for box in obstacles.values())
         if not blocked:
-            d = f"M{x1:.0f} {y:.0f} H{x2:.0f}"
-            return d, ((x1 + x2) / 2, ly), "middle"
+            pts = [(x1, y), (x2, y)]
+            return _segments_to_path(pts), pts, ((x1 + x2) / 2, ly), "middle"
 
-        # Detour cleanly above the row
-        lane_y = src.top_y - 24 - (edge_idx % 4) * 14
+        # Detour cleanly above the row, choosing a free lane
         pair_off = (pair_index - (pair_total - 1) / 2.0) * 14 if pair_total > 1 else 0.0
         sx1 = src.cx + pair_off
         sy1 = src.top_y - 6
         sx2 = dst.cx + pair_off
         sy2 = dst.top_y - 6
-        d = f"M{sx1:.0f} {sy1:.0f} V{lane_y:.0f} H{sx2:.0f} V{sy2:.0f}"
-        return d, ((sx1 + sx2) / 2, lane_y - 7), "middle"
+        best_pts = None
+        for slot in range(6):
+            cand_y = src.top_y - 26 - ((edge_idx + slot) % 6) * 16
+            cand_pts = [(sx1, sy1), (sx1, cand_y), (sx2, cand_y), (sx2, sy2)]
+            if _count_segment_congestion(cand_pts, prev_segs) < 4:
+                best_pts = cand_pts
+                lane_y = cand_y
+                break
+        if best_pts is None:
+            lane_y = src.top_y - 26 - (edge_idx % 5) * 16
+            best_pts = [(sx1, sy1), (sx1, lane_y), (sx2, lane_y), (sx2, sy2)]
+        return _segments_to_path(best_pts), best_pts, ((sx1 + sx2) / 2, lane_y - 8), "middle"
 
     if same_col and src.spec.id != dst.spec.id:
         going_down = dst.top_y > src.top_y
         if pair_total <= 1:
-            x = src.cx
+            x = src.cx + src_fan_x * 0.5
             lx = x + 10
             anchor = "start"
         elif pair_total == 2:
@@ -375,19 +431,19 @@ def _route_edge(
         y2 = (dst.top_y - 6) if going_down else (dst.bottom + 4)
         blocked = any(_segment_hits_box(x, y1, x, y2, box) for box in obstacles.values())
         if not blocked:
-            d = f"M{x:.0f} {y1:.0f} V{y2:.0f}"
-            return d, (lx, (y1 + y2) / 2), anchor
+            pts = [(x, y1), (x, y2)]
+            return _segments_to_path(pts), pts, (lx, (y1 + y2) / 2), anchor
 
         # Detour cleanly via side corridor
-        lane_x = src.right + 22 + (edge_idx % 4) * 14
         sy1 = src.top_y + 30
         sy2 = dst.top_y + 30
         sx1 = src.cx + 34
         sx2 = dst.cx + 34
-        d = f"M{sx1:.0f} {sy1:.0f} H{lane_x:.0f} V{sy2:.0f} H{sx2:.0f}"
-        return d, (lane_x + 8, (sy1 + sy2) / 2), "start"
+        lane_x = max(src.right, dst.right) + 24 + (edge_idx % 5) * 16
+        pts = [(sx1, sy1), (lane_x, sy1), (lane_x, sy2), (sx2, sy2)]
+        return _segments_to_path(pts), pts, (lane_x + 8, (sy1 + sy2) / 2), "start"
 
-    # Different row and column: evaluate candidate orthogonal routes to avoid node boxes
+    # Different row and column: evaluate candidate orthogonal routes avoiding nodes AND parallel line congestion
     going_right = dst.cx >= src.cx
     going_down = dst.top_y > src.top_y
     pair_off = (pair_index - (pair_total - 1) / 2.0) * 14 if pair_total > 1 else 0.0
@@ -397,58 +453,84 @@ def _route_edge(
     sy_h = max(src.top_y + 12, min(src.top_y + 48, src.top_y + 30 + src_fan_y))
     dy_h = max(dst.top_y + 12, min(dst.top_y + 48, dst.top_y + 30 + dst_fan_y))
 
-    sx_v = src.cx + pair_off
-    dx_v = dst.cx + pair_off
+    sx_v = src.cx + pair_off + src_fan_x
+    dx_v = dst.cx + pair_off + dst_fan_x
     sy_v = (src.bottom + 4) if going_down else (src.top_y - 6)
     dy_v = (dst.top_y - 6) if going_down else (dst.bottom + 4)
 
-    stagger_x = ((edge_idx % 5) - 2) * 8
-    raw_mid_x = ((src.right + dst.left) / 2 if going_right else (dst.right + src.left) / 2) + stagger_x
-    if going_right:
-        mid_x = max(sx_h + 12, min(dx_h - 12, raw_mid_x))
-    else:
-        mid_x = min(sx_h - 12, max(dx_h + 12, raw_mid_x))
+    base_mid_x = (src.right + dst.left) / 2 if going_right else (dst.right + src.left) / 2
+    base_mid_y = (sy_v + dy_v) / 2
 
-    stagger_y = ((edge_idx % 5) - 2) * 8
-    raw_mid_y = (sy_v + dy_v) / 2 + stagger_y
-    if going_down:
-        mid_y = max(sy_v + 12, min(dy_v - 12, raw_mid_y))
-    else:
-        mid_y = min(sy_v - 12, max(dy_v + 12, raw_mid_y))
+    prefer_horiz = abs(dst.cx - src.cx) > abs(dst.top_y - src.top_y) * 1.15
+    candidates: list[tuple[str, list[tuple[float, float]], tuple[float, float], int]] = []
 
-    # Candidate 1: H-V-H
-    pts_hvh = [(sx_h, sy_h), (mid_x, sy_h), (mid_x, dy_h), (dx_h, dy_h)]
-    if abs(mid_x - sx_h) >= abs(dx_h - mid_x):
-        lbl_hvh = ((sx_h + mid_x) / 2, sy_h - 8)
-    else:
-        lbl_hvh = ((mid_x + dx_h) / 2, dy_h - 8)
+    lane_offsets = [0.0, -16.0, 16.0, -32.0, 32.0]
+    for l_idx, l_off in enumerate(lane_offsets):
+        cand_mx = base_mid_x + l_off
+        if going_right:
+            cand_mx = max(sx_h + 14, min(dx_h - 14, cand_mx))
+        else:
+            cand_mx = min(sx_h - 14, max(dx_h + 14, cand_mx))
+        pts_hvh = [(sx_h, sy_h), (cand_mx, sy_h), (cand_mx, dy_h), (dx_h, dy_h)]
+        lbl_hvh = (
+            ((sx_h + cand_mx) / 2, sy_h - 9)
+            if abs(cand_mx - sx_h) >= abs(dx_h - cand_mx)
+            else ((cand_mx + dx_h) / 2, dy_h - 9)
+        )
+        candidates.append(("hvh", pts_hvh, lbl_hvh, (0 if prefer_horiz else 2) + l_idx))
 
-    # Candidate 2: H-V
+        cand_my = base_mid_y + l_off
+        if going_down:
+            cand_my = max(sy_v + 12, min(dy_v - 12, cand_my))
+        else:
+            cand_my = min(sy_v - 12, max(dy_v + 12, cand_my))
+        pts_vhv = [(sx_v, sy_v), (sx_v, cand_my), (dx_v, cand_my), (dx_v, dy_v)]
+        lbl_vhv = ((sx_v + dx_v) / 2, cand_my - 9)
+        candidates.append(("vhv", pts_vhv, lbl_vhv, (2 if prefer_horiz else 0) + l_idx))
+
     pts_hv = [(sx_h, sy_h), (dx_v, sy_h), (dx_v, dy_v)]
-    lbl_hv = ((sx_h + dx_v) / 2, sy_h - 8)
+    candidates.append(("hv", pts_hv, ((sx_h + dx_v) / 2, sy_h - 9), 3))
 
-    # Candidate 3: V-H
     pts_vh = [(sx_v, sy_v), (sx_v, dy_h), (dx_h, dy_h)]
-    lbl_vh = ((sx_v + dx_h) / 2, dy_h - 8)
-
-    # Candidate 4: V-H-V
-    pts_vhv = [(sx_v, sy_v), (sx_v, mid_y), (dx_v, mid_y), (dx_v, dy_v)]
-    lbl_vhv = ((sx_v + dx_v) / 2, mid_y - 8)
-
-    prefer_horiz = abs(dst.cx - src.cx) >= abs(dst.top_y - src.top_y)
-    candidates = [
-        ("hvh", pts_hvh, lbl_hvh, 0 if prefer_horiz else 2),
-        ("hv", pts_hv, lbl_hv, 1),
-        ("vh", pts_vh, lbl_vh, 1),
-        ("vhv", pts_vhv, lbl_vhv, 2 if prefer_horiz else 0),
-    ]
+    candidates.append(("vh", pts_vh, ((sx_v + dx_h) / 2, dy_h - 9), 3))
 
     best = min(
         candidates,
-        key=lambda c: (_count_path_hits(c[1], obstacles), c[3], _path_length(c[1])),
+        key=lambda c: (
+            _count_path_hits(c[1], obstacles),
+            _count_segment_congestion(c[1], prev_segs),
+            c[3],
+            _path_length(c[1]),
+        ),
     )
     _, best_pts, best_lbl, _ = best
-    return _segments_to_path(best_pts), best_lbl, "middle"
+    return _segments_to_path(best_pts), best_pts, best_lbl, "middle"
+
+
+def _route_edge(
+    edge: EdgeSpec,
+    src: PlacedNode,
+    dst: PlacedNode,
+    all_nodes: dict[str, PlacedNode],
+    edge_idx: int,
+    pair_index: int,
+    pair_total: int,
+    src_fan_y: float = 0.0,
+    dst_fan_y: float = 0.0,
+) -> tuple[str, tuple[float, float] | None, str]:
+    """Backward-compatible 3-tuple wrapper around _route_edge_with_points."""
+    d, _, lbl, anchor = _route_edge_with_points(
+        edge,
+        src,
+        dst,
+        all_nodes,
+        edge_idx,
+        pair_index,
+        pair_total,
+        src_fan_y=src_fan_y,
+        dst_fan_y=dst_fan_y,
+    )
+    return d, lbl, anchor
 
 
 def _edge_classes(edge: EdgeSpec) -> tuple[str, str, str]:
@@ -493,9 +575,10 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
             f'    </div>'
         )
 
-    # Build edges markup
+    # Build edges markup (2-pass: route paths avoiding congestion, then place labels collision-free)
     pair_totals: dict[tuple[str, str], int] = {}
     side_slots: dict[tuple[str, str], list[tuple[float, int]]] = {}
+    vert_slots: dict[tuple[str, str], list[tuple[float, int]]] = {}
     for idx, edge in enumerate(spec.edges):
         src = placed_nodes.get(edge.source)
         dst = placed_nodes.get(edge.target)
@@ -505,6 +588,10 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
         pair_totals[pair_key] = pair_totals.get(pair_key, 0) + 1
         same_row = abs(src.top_y - dst.top_y) <= 20
         same_col = abs(src.cx - dst.cx) <= 20
+        if not same_row:
+            going_down = dst.top_y > src.top_y
+            vert_slots.setdefault((edge.source, "bottom" if going_down else "top"), []).append((dst.cx, idx))
+            vert_slots.setdefault((edge.target, "top" if going_down else "bottom"), []).append((src.cx, idx))
         if not same_row and not same_col:
             going_right = dst.cx >= src.cx
             src_side = "right" if going_right else "left"
@@ -514,6 +601,8 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
 
     src_fan_map: dict[int, float] = {}
     dst_fan_map: dict[int, float] = {}
+    src_fan_x_map: dict[int, float] = {}
+    dst_fan_x_map: dict[int, float] = {}
     for idx, edge in enumerate(spec.edges):
         src = placed_nodes.get(edge.source)
         dst = placed_nodes.get(edge.target)
@@ -521,6 +610,22 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
             continue
         same_row = abs(src.top_y - dst.top_y) <= 20
         same_col = abs(src.cx - dst.cx) <= 20
+        if not same_row:
+            going_down = dst.top_y > src.top_y
+            sv = sorted(vert_slots.get((edge.source, "bottom" if going_down else "top"), []))
+            if len(sv) > 1:
+                mid = (len(sv) - 1) / 2.0
+                step = min(16.0, 36.0 / max(1, len(sv) - 1))
+                for pos, (_, e_idx) in enumerate(sv):
+                    if e_idx == idx:
+                        src_fan_x_map[idx] = (pos - mid) * step
+            dv = sorted(vert_slots.get((edge.target, "top" if going_down else "bottom"), []))
+            if len(dv) > 1:
+                mid = (len(dv) - 1) / 2.0
+                step = min(16.0, 36.0 / max(1, len(dv) - 1))
+                for pos, (_, e_idx) in enumerate(dv):
+                    if e_idx == idx:
+                        dst_fan_x_map[idx] = (pos - mid) * step
         if same_row or same_col:
             continue
         going_right = dst.cx >= src.cx
@@ -539,23 +644,10 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
                 if e_idx == idx:
                     dst_fan_map[idx] = (pos - mid) * step
 
-    placed_label_boxes: list[tuple[float, float, float, float]] = [
-        (pn.left - 2, pn.top_y - 2, pn.right + 2, pn.bottom + 2)
-        for pn in placed_nodes.values()
-    ]
-
-    def _label_bbox(x: float, y: float, text: str, anchor: str) -> tuple[float, float, float, float]:
-        w = max(24.0, len(text) * 6.4)
-        h = 13.0
-        if anchor == "start":
-            return (x, y - h + 2, x + w, y + 2)
-        if anchor == "end":
-            return (x - w, y - h + 2, x, y + 2)
-        return (x - w / 2, y - h + 2, x + w / 2, y + 2)
-
-    edge_path_lines: list[str] = []
-    edge_text_lines: list[str] = []
+    # Precompute pair occurrence index in original spec order
     pair_counts: dict[tuple[str, str], int] = {}
+    edge_occ_map: dict[int, tuple[int, int]] = {}
+    valid_edge_indices: list[int] = []
     for idx, edge in enumerate(spec.edges):
         src = placed_nodes.get(edge.source)
         dst = placed_nodes.get(edge.target)
@@ -564,9 +656,32 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
         pair_key = tuple(sorted((edge.source, edge.target)))
         occ = pair_counts.get(pair_key, 0)
         pair_counts[pair_key] = occ + 1
-        pair_total = pair_totals[pair_key]
+        edge_occ_map[idx] = (occ, pair_totals[pair_key])
+        valid_edge_indices.append(idx)
 
-        d, label_pos, anchor = _route_edge(
+    # Route direct same-row / same-col edges first so multi-bend diagonals avoid their lanes
+    def _route_priority(i: int) -> tuple[int, float]:
+        e = spec.edges[i]
+        s, d_node = placed_nodes[e.source], placed_nodes[e.target]
+        direct = abs(s.top_y - d_node.top_y) <= 20 or abs(s.cx - d_node.cx) <= 20
+        dist = abs(s.cx - d_node.cx) + abs(s.top_y - d_node.top_y)
+        return (0 if direct else 1, dist)
+
+    group_title_boxes: list[tuple[float, float, float, float]] = []
+    for g in ordered_groups:
+        gw = min(g.w - 6.0, 38.0 + len((g.spec.label or "").strip()) * 7.8)
+        group_title_boxes.append((g.x + 6.0, g.y - 2.0, g.x + 6.0 + max(40.0, gw), g.y + 31.0))
+
+    routed_segments: list[tuple[float, float, float, float]] = []
+    edge_segments_by_idx: dict[int, list[tuple[float, float, float, float]]] = {}
+    routed_by_idx: dict[int, tuple[str, list[tuple[float, float]], tuple[float, float] | None, str]] = {}
+
+    for idx in sorted(valid_edge_indices, key=_route_priority):
+        edge = spec.edges[idx]
+        src = placed_nodes[edge.source]
+        dst = placed_nodes[edge.target]
+        occ, pair_total = edge_occ_map[idx]
+        d, pts, label_pos, anchor = _route_edge_with_points(
             edge,
             src,
             dst,
@@ -576,29 +691,158 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
             pair_total,
             src_fan_y=src_fan_map.get(idx, 0.0),
             dst_fan_y=dst_fan_map.get(idx, 0.0),
+            src_fan_x=src_fan_x_map.get(idx, 0.0),
+            dst_fan_x=dst_fan_x_map.get(idx, 0.0),
+            routed_segments=routed_segments,
+            extra_obstacles=group_title_boxes,
         )
+        routed_by_idx[idx] = (d, pts, label_pos, anchor)
+        segs = [(p0[0], p0[1], p1[0], p1[1]) for p0, p1 in zip(pts, pts[1:])]
+        edge_segments_by_idx[idx] = segs
+        routed_segments.extend(segs)
+
+    # Hard obstacle boxes that NO edge label may overlap: node tiles + node text plates, group titles, legend, & placed labels
+    hard_label_boxes: list[tuple[float, float, float, float]] = list(group_title_boxes)
+    for pn in placed_nodes.values():
+        # 60x60 icon tile box at top center of node
+        hard_label_boxes.append((pn.cx - 35.0, pn.top_y - 4.0, pn.cx + 35.0, pn.top_y + 62.0))
+        # Name + role text plate below tile
+        half_w = 78.0 if len((pn.spec.name or "").strip()) >= 18 else 66.0
+        hard_label_boxes.append((pn.cx - half_w, pn.top_y + 62.0, pn.cx + half_w, pn.bottom + 4.0))
+    if spec.show_canvas_legend:
+        hard_label_boxes.append((18.0, canvas_h - 62.0, 370.0, canvas_h - 6.0))
+
+    def _label_bbox(x: float, y: float, text: str, anchor: str) -> tuple[float, float, float, float]:
+        w = max(26.0, len(text) * 6.8 + 8.0)
+        h = 15.0
+        if anchor == "start":
+            return (x - 2.0, y - h + 3.0, x + w, y + 3.0)
+        if anchor == "end":
+            return (x - w, y - h + 3.0, x + 2.0, y + 3.0)
+        return (x - w / 2.0, y - h + 3.0, x + w / 2.0, y + 3.0)
+
+    def _box_overlap_area(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+        ox = min(a[2], b[2]) - max(a[0], b[0])
+        oy = min(a[3], b[3]) - max(a[1], b[1])
+        return (ox * oy) if (ox > 0 and oy > 0) else 0.0
+
+    def _choose_label_position(
+        edge_idx: int,
+        pts: list[tuple[float, float]],
+        fallback_pos: tuple[float, float],
+        fallback_anchor: str,
+        text: str,
+    ) -> tuple[float, float, str, tuple[float, float, float, float]]:
+        cands: list[tuple[float, float, str, int, float]] = []
+        # 1. Generate candidates along every segment of this edge's polyline
+        for s_idx, (p0, p1) in enumerate(zip(pts, pts[1:])):
+            x0, y0 = p0
+            x1, y1 = p1
+            seg_len = abs(x1 - x0) + abs(y1 - y0)
+            if seg_len < 22:
+                continue
+            is_h = abs(x1 - x0) >= abs(y1 - y0)
+            t_list = [0.5, 0.36, 0.64, 0.24, 0.76] if seg_len >= 75 else [0.5, 0.35, 0.65]
+            len_bonus = -min(seg_len, 220.0) * 0.2
+            if is_h:
+                for dy in (-9.0, 15.0, -21.0, 26.0, -33.0, 38.0):
+                    for t in t_list:
+                        cx = x0 + (x1 - x0) * t
+                        cy = y0 + dy
+                        pref = abs(t - 0.5) * 45.0 + abs(dy) * 1.4 + len_bonus
+                        cands.append((cx, cy, "middle", s_idx, pref))
+            else:
+                for dx, anc in ((8.0, "start"), (-8.0, "end"), (16.0, "start"), (-16.0, "end")):
+                    for t in t_list:
+                        cx = x0 + dx
+                        cy = y0 + (y1 - y0) * t + 4.0
+                        pref = abs(t - 0.5) * 45.0 + abs(dx) * 1.4 + len_bonus
+                        cands.append((cx, cy, anc, s_idx, pref))
+
+        # Always include fallback candidates too
+        fx, fy = fallback_pos
+        for dy in (0.0, -16.0, 16.0, -28.0, 28.0):
+            cands.append((fx, fy + dy, fallback_anchor, -1, 60.0 + abs(dy)))
+
+        best_choice: tuple[float, float, float, str, tuple[float, float, float, float]] | None = None
+        for cx, cy, anc, host_seg_idx, pref in cands:
+            box = _label_bbox(cx, cy, text, anc)
+            # Keep inside canvas margins
+            out_pen = 0.0
+            if box[0] < 6 or box[2] > canvas_w - 6 or box[1] < 6 or box[3] > canvas_h - 6:
+                out_pen = 500_000.0
+
+            hard_hits = 0
+            hard_area = 0.0
+            for hb in hard_label_boxes:
+                area = _box_overlap_area(box, hb)
+                if area > 0:
+                    hard_hits += 1
+                    hard_area += area
+
+            # Check crossings against other edge lines (and non-host segments of this edge)
+            line_hits = 0
+            for other_idx, segs in edge_segments_by_idx.items():
+                for seg_i, (sx0, sy0, sx1, sy1) in enumerate(segs):
+                    if other_idx == edge_idx and seg_i == host_seg_idx:
+                        continue
+                    if _segment_hits_box(sx0, sy0, sx1, sy1, box):
+                        line_hits += 1
+
+            score = out_pen + hard_hits * 1_000_000.0 + hard_area * 200.0 + line_hits * 2_500.0 + pref
+            if best_choice is None or score < best_choice[0]:
+                best_choice = (score, cx, cy, anc, box)
+
+        assert best_choice is not None
+        best_score, bx, by, banc, bbox = best_choice
+
+        # Guarantee 0 overlap with text/nodes even in ultra-dense diagrams via 2D spiral search
+        if best_score >= 1_000_000.0:
+            for radius in range(18, 150, 14):
+                found_clean = False
+                for dx, dy in (
+                    (0, -radius),
+                    (0, radius),
+                    (radius, 0),
+                    (-radius, 0),
+                    (radius, -radius),
+                    (-radius, -radius),
+                    (radius, radius),
+                    (-radius, radius),
+                ):
+                    cx, cy = fx + dx, fy + dy
+                    box = _label_bbox(cx, cy, text, banc)
+                    if box[0] < 6 or box[2] > canvas_w - 6 or box[1] < 6 or box[3] > canvas_h - 6:
+                        continue
+                    if not any(_box_overlap_area(box, hb) > 0 for hb in hard_label_boxes):
+                        bx, by, bbox = cx, cy, box
+                        found_clean = True
+                        break
+                if found_clean:
+                    break
+
+        return bx, by, banc, bbox
+
+    edge_path_lines: list[str] = []
+    edge_text_lines: list[str] = []
+    for idx in valid_edge_indices:
+        edge = spec.edges[idx]
+        d, pts, label_pos, anchor = routed_by_idx[idx]
         p_cls, t_cls, marker = _edge_classes(edge)
         edge_path_lines.append(
             f'      <path class="{p_cls}" d="{d}" marker-end="url(#{marker})"/>'
         )
         lbl_text = edge.label.strip()
         if lbl_text and label_pos:
-            lx, ly = label_pos
-            candidate_offsets = [0.0, 16.0, -16.0, 28.0, -28.0, 40.0, -40.0]
-            chosen_ly = ly
-            chosen_box = _label_bbox(lx, ly, lbl_text, anchor)
-            for dy in candidate_offsets:
-                box = _label_bbox(lx, ly + dy, lbl_text, anchor)
-                if not any(
-                    box[0] < pb[2] and box[2] > pb[0] and box[1] < pb[3] and box[3] > pb[1]
-                    for pb in placed_label_boxes
-                ):
-                    chosen_ly = ly + dy
-                    chosen_box = box
-                    break
-            placed_label_boxes.append(chosen_box)
+            chosen_lx, chosen_ly, chosen_anc, chosen_box = _choose_label_position(
+                idx, pts, label_pos, anchor, lbl_text
+            )
+            # Pad saved box by 4px so neighboring labels always keep readable whitespace
+            hard_label_boxes.append(
+                (chosen_box[0] - 4.0, chosen_box[1] - 3.0, chosen_box[2] + 4.0, chosen_box[3] + 3.0)
+            )
             edge_text_lines.append(
-                f'      <text class="{t_cls}" x="{lx:.0f}" y="{chosen_ly:.0f}" text-anchor="{anchor}">'
+                f'      <text class="{t_cls}" x="{chosen_lx:.0f}" y="{chosen_ly:.0f}" text-anchor="{chosen_anc}">'
                 f'{html.escape(lbl_text)}</text>'
             )
     edge_lines = edge_path_lines + edge_text_lines
@@ -671,8 +915,8 @@ def render_draft_html(spec: DiagramSpec, manifest: dict) -> str:
 <style>
 :root {{
   color-scheme: light;
-  --color-paper:   oklch(98.5% 0.004 250);
-  --color-paper-2: oklch(96.5% 0.005 252);
+  --color-paper:   #ffffff;
+  --color-paper-2: oklch(97% 0.004 252);
   --color-rule:    oklch(93% 0.007 255);
   --color-rule-2:  oklch(83% 0.011 255);
   --color-muted:   oklch(56% 0.013 255);
@@ -733,12 +977,8 @@ h1 {{ font-family: var(--font-display); font-weight: 700; font-size: clamp(22px,
 .lede {{ max-width: 340px; font-size: 12px; line-height: 1.7; color: var(--color-neutral); padding-bottom: 2px; }}
 @media (max-width: 680px) {{ .head {{ grid-template-columns: 1fr; align-items:start; }} .lede {{ max-width:none; }} }}
 
-.scroller {{ overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); }}
-.canvas {{ position: relative; width: {canvas_w}px; height: {canvas_h}px; background: var(--color-paper);
-  background-image:
-    linear-gradient(var(--color-rule) 1px, transparent 1px),
-    linear-gradient(90deg, var(--color-rule) 1px, transparent 1px);
-  background-size: 24px 24px; background-position: -1px -1px; }}
+.scroller {{ overflow-x: auto; border: 1px solid var(--color-rule-2); border-radius: var(--radius-card); background: var(--color-paper); }}
+.canvas {{ position: relative; width: {canvas_w}px; height: {canvas_h}px; background: var(--color-paper); }}
 
 .group {{ position:absolute; border-radius: var(--radius-tile); }}
 .g-label {{ position:absolute; top:12px; left:12px; display:flex; align-items:center; gap:6px;
@@ -797,7 +1037,7 @@ svg.edges {{ position:absolute; inset:0; width:{canvas_w}px; height:{canvas_h}px
 path.aws {{ stroke: var(--color-ink); stroke-width:1.6; fill:none; }}
 .dash {{ stroke-dasharray:4 5; }}
 .el {{ font-family: var(--font-mono); font-size:10.5px; fill: var(--color-neutral);
-  paint-order: stroke; stroke: var(--color-paper); stroke-width:4px; stroke-linejoin:round; }}
+  paint-order: stroke; stroke: var(--color-paper); stroke-width:6.5px; stroke-linejoin:round; }}
 .el.a {{ fill: var(--color-accent); font-weight: 500; }}
 
 .canvas-legend {{ position:absolute; padding:8px 14px;

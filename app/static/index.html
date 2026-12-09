@@ -7,18 +7,21 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=18" />
 </head>
 <body>
   <!-- Full-width Header -->
   <header class="site-header">
     <div class="header-inner">
       <div class="brand-group">
-        <a class="brand-wordmark" href="#">
+        <a class="brand-wordmark" href="#" id="brandHomeLink">
           <span class="brand-glyph" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-              <circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.2" />
-              <circle cx="10" cy="10" r="3" stroke="currentColor" stroke-width="1.2" />
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 8.5C6.8 5.2 13.8 4.8 20.5 7.2" />
+              <path d="M3.5 12C6.2 9.2 10 8.5 13.5 9.2C16.8 9.9 19 11.2 21 12C18.5 14 15.2 15.2 11.5 15.2C8 15.2 5.4 14 3.5 12Z" />
+              <circle cx="11.5" cy="12" r="2.1" fill="currentColor" stroke="none" />
+              <path d="M11.5 15.2V20.5" />
+              <path d="M14.8 14.8C16.2 16.4 17 18.8 15.6 20.2C14.6 21.1 13.2 20.6 13.4 19.4" />
             </svg>
           </span>
           <span>Horus</span>
@@ -35,11 +38,11 @@
     </div>
   </header>
 
-  <!-- Full-Width Workspace -->
+  <!-- Full-Width Fixed App Shell -->
   <main class="workspace-shell">
     <div class="workspace-stage">
       <div class="workspace-grid" id="workspaceGrid">
-        <!-- LEFT COLUMN: Chats History + Collapsible Model Settings (sticky, minimizable) -->
+        <!-- LEFT SIDEBAR: ONLY Chats List + AI Config Page Nav (minimizable) -->
         <aside class="sidebar-col" id="sidebar">
           <div class="sidebar-bar">
             <button id="sidebarNewChatBtn" class="btn btn-primary btn-compact sidebar-new-btn" type="button">
@@ -55,486 +58,558 @@
             <button type="button" id="railNewChatBtn" class="rail-icon-btn" title="New architecture chat" aria-label="New architecture chat">
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg>
             </button>
-            <button type="button" class="rail-icon-btn" data-rail-target="historySection" title="Chats &amp; history" aria-label="Open chats">
+            <button type="button" id="railChatsBtn" class="rail-icon-btn" title="Chats list" aria-label="Open chats list">
               <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5A2.5 2.5 0 0 1 6 3h8a2.5 2.5 0 0 1 2.5 2.5v6A2.5 2.5 0 0 1 14 14H8l-4.5 3V5.5Z"/></svg>
             </button>
-            <button type="button" class="rail-icon-btn" data-rail-target="providerSection" title="Model &amp; API settings" aria-label="Open model settings">
-              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="3"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg>
+            <button type="button" id="railConfigBtn" class="rail-icon-btn" title="AI Config" aria-label="Open AI Config">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5.5h14M3 10h14M3 14.5h14"/><circle cx="7" cy="5.5" r="2" fill="currentColor"/><circle cx="13.5" cy="10" r="2" fill="currentColor"/><circle cx="8.5" cy="14.5" r="2" fill="currentColor"/></svg>
             </button>
           </div>
 
-          <!-- Chats / History (Primary in Sidebar) -->
+          <!-- Chats List (fills sidebar height cleanly) -->
           <section id="historySection" class="raised-panel sidebar-chats-panel">
             <div class="panel-head panel-head-tight">
               <h2 class="panel-title">Chats</h2>
-              <button id="refreshHistoryBtn" class="btn btn-ghost btn-compact" type="button">Refresh</button>
+              <button id="refreshHistoryBtn" class="icon-only-btn" type="button" title="Refresh chats" aria-label="Refresh chats">
+                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.3"/><path d="M16.5 3.8v3.4h-3.4"/></svg>
+              </button>
             </div>
             <div id="historyList" class="history-list">
               <div class="empty-note">No conversations yet.</div>
             </div>
           </section>
 
-          <!-- Collapsible LLM Provider Configuration -->
-          <details id="providerSection" class="raised-panel provider-drawer">
-            <summary class="provider-drawer-summary">
-              <div class="provider-summary-left">
-                <span class="provider-summary-title">Model &amp; API</span>
-                <span id="sidebarModelBadge" class="provider-model-sub">Configure LLM</span>
-              </div>
-              <div class="provider-summary-right">
-                <span id="formatPill" class="pill">OpenAI</span>
-                <svg class="drawer-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
-              </div>
-            </summary>
-
-            <div class="provider-drawer-body">
-              <div class="field">
-                <label for="presetSelect">Quick preset</label>
-                <select id="presetSelect">
-                  <option value="custom_openai">Custom OpenAI-Compatible</option>
-                  <option value="openai">OpenAI Official</option>
-                  <option value="openrouter">OpenRouter (OpenAI Format)</option>
-                  <option value="ollama">Ollama Local (OpenAI Format)</option>
-                  <option value="anthropic">Anthropic Official</option>
-                  <option value="custom_anthropic">Custom Anthropic-Compatible</option>
-                </select>
-              </div>
-
-              <div class="field">
-                <label>Wire format</label>
-                <div class="segmented segmented-2" role="group" aria-label="Provider Format">
-                  <button type="button" class="seg-btn active" data-format="openai">OpenAI</button>
-                  <button type="button" class="seg-btn" data-format="anthropic">Anthropic</button>
-                </div>
-              </div>
-
-              <div class="field">
-                <label for="baseUrlInput">Base URL</label>
-                <input id="baseUrlInput" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" />
-                <div class="hint" id="endpointHint">POST .../chat/completions (Bearer token)</div>
-              </div>
-
-              <div class="field">
-                <label for="apiKeyInput">API key</label>
-                <div class="input-row">
-                  <input id="apiKeyInput" type="password" placeholder="sk-... or anthropic key" autocomplete="off" />
-                  <button id="toggleKeyBtn" class="btn btn-secondary btn-compact" type="button">Show</button>
-                </div>
-                <label class="checkbox-row">
-                  <input id="useServerKeyChk" type="checkbox" />
-                  <span>Fallback to server <code>.env</code> key <span id="serverKeyStatus"></span></span>
-                </label>
-              </div>
-
-              <div class="field">
-                <label for="modelInput">Model name</label>
-                <input id="modelInput" type="text" placeholder="gpt-4.1-mini / claude-3-5-sonnet-latest" autocomplete="off" />
-              </div>
-
-              <details class="advanced-box">
-                <summary>Parameters and custom headers</summary>
-                <div class="grid-2">
-                  <div class="field">
-                    <label for="tempInput">Temperature</label>
-                    <input id="tempInput" type="number" step="0.1" min="0" max="2" value="0.2" />
-                  </div>
-                  <div class="field">
-                    <label for="maxTokensInput">Max tokens</label>
-                    <input id="maxTokensInput" type="number" step="256" min="256" max="65536" value="8192" />
-                  </div>
-                </div>
-                <div class="field" id="anthropicVersionField">
-                  <label for="anthropicVersionInput">Anthropic version header</label>
-                  <input id="anthropicVersionInput" type="text" value="2023-06-01" />
-                </div>
-                <div class="field">
-                  <label for="extraHeadersInput">Extra headers (JSON object)</label>
-                  <textarea id="extraHeadersInput" rows="2" placeholder='{"X-Custom-Header": "value"}'></textarea>
-                </div>
-              </details>
-
-              <div class="btn-row">
-                <button id="testLlmBtn" class="btn btn-secondary btn-compact" type="button">Test connection</button>
-                <button id="saveProfileBtn" class="btn btn-ghost btn-compact" type="button">Save profile</button>
-                <button id="resetEnvBtn" class="btn btn-ghost btn-compact" type="button" title="Reset form to .env defaults">Load .env</button>
-              </div>
-              <div id="testResultBox" class="status-msg hidden"></div>
-
-              <div class="profiles-block">
-                <div class="subhead">Saved profiles</div>
-                <div id="profilesList" class="profiles-list"></div>
-              </div>
-            </div>
-          </details>
+          <!-- Sidebar Footer Nav: Dedicated AI Config Page Switcher -->
+          <button id="sidebarConfigBtn" class="raised-panel sidebar-config-nav" type="button">
+            <span class="sidebar-config-icon" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5.5h14M3 10h14M3 14.5h14"/><circle cx="7" cy="5.5" r="2" fill="currentColor"/><circle cx="13.5" cy="10" r="2" fill="currentColor"/><circle cx="8.5" cy="14.5" r="2" fill="currentColor"/></svg>
+            </span>
+            <span class="sidebar-config-meta">
+              <span class="sidebar-config-title">AI Config</span>
+              <span id="sidebarModelBadge" class="sidebar-config-sub">gpt-6.2-sol</span>
+            </span>
+            <svg class="sidebar-config-arrow" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
+          </button>
         </aside>
 
-        <!-- RIGHT COLUMN: Fixed App Shell -> Scrollable Content Viewport + Docked Bottom Chat Bar -->
+        <!-- RIGHT MAIN AREA: Switches cleanly between Chat Workspace & Dedicated AI Config Page -->
         <section class="main-col chat-main">
-          <div id="chatScrollViewport" class="chat-scroll-viewport">
-            <!-- Welcome Empty State (shown on New Chat) -->
-            <div id="welcomeHero" class="welcome-hero">
-              <div class="welcome-badge">
-                <span class="brand-glyph" aria-hidden="true">
-                  <svg width="24" height="24" viewBox="0 0 20 20" fill="none">
-                    <circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.3" />
-                    <circle cx="10" cy="10" r="3" stroke="currentColor" stroke-width="1.3" />
-                  </svg>
-                </span>
-              </div>
-              <h1 class="welcome-title">What system architecture shall we build?</h1>
-              <p class="welcome-sub">Chat naturally to generate and iterate (v1 &rarr; v2 &rarr; v3), paste a whiteboard screenshot, or try a starter:</p>
-              <div class="welcome-starters">
-                <button class="starter-card" type="button" data-example="saas">
-                  <span class="starter-card-title">SaaS Web Stack</span>
-                  <span class="starter-card-desc">Next.js on Vercel, Hono API on Workers, Neon Postgres &amp; Upstash Redis</span>
-                </button>
-                <button class="starter-card" type="button" data-example="aws">
-                  <span class="starter-card-title">AWS Microservices</span>
-                  <span class="starter-card-desc">CloudFront + WAF, public/private VPC subnets, ECS Fargate, SQS &amp; RDS</span>
-                </button>
-                <button class="starter-card" type="button" data-example="rag">
-                  <span class="starter-card-title">AI RAG Pipeline</span>
-                  <span class="starter-card-desc">Kong Gateway, FastAPI orchestrator, multi-LLM gateway, Qdrant &amp; Kafka</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Conversation Messages Thread (v1 -> v2 -> v3 chat bubbles) -->
-            <div id="chatThread" class="chat-thread hidden" aria-label="Conversation history"></div>
-
-            <!-- Live In-Flight Chat Turn (User message + AI thinking bubble inside scrollable feed) -->
-            <div id="pendingTurn" class="pending-turn hidden">
-              <div id="pendingUserRow" class="chat-row chat-row-user hidden">
-                <div id="pendingUserBubble" class="chat-bubble chat-bubble-user chat-user-text"></div>
-              </div>
-              <div class="chat-row chat-row-ai">
-                <div class="chat-ai-avatar" aria-hidden="true">
-                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.4"/><circle cx="10" cy="10" r="2.8" fill="currentColor"/></svg>
-                </div>
-                <div id="loadingPanel" class="loading-panel chat-loading-bubble hidden" role="status" aria-live="polite">
-                  <div class="loading-progress-track" aria-hidden="true">
-                    <div class="loading-progress-bar"></div>
-                  </div>
-                  <div class="loading-head">
-                    <div class="loading-title-wrap">
-                      <span class="spinner" aria-hidden="true"></span>
-                      <div>
-                        <div id="loadingTitle" class="loading-title">Sketching architecture...</div>
-                        <div id="loadingSubtitle" class="type-caption">Waiting for model response</div>
-                      </div>
-                    </div>
-                    <div class="loading-head-right">
-                      <span id="loadingTimer" class="pill pill-ink loading-timer">0.0s</span>
-                      <button id="cancelGenerateBtn" class="btn btn-secondary btn-compact" type="button">Cancel</button>
-                    </div>
-                  </div>
-                  <div id="loadingSteps" class="loading-steps">
-                    <div class="loading-step" data-step="1">
-                      <span class="step-dot" aria-hidden="true"></span>
-                      <span>1. Architecting</span>
-                    </div>
-                    <div class="loading-step" data-step="2">
-                      <span class="step-dot" aria-hidden="true"></span>
-                      <span>2. Icons &amp; Layout</span>
-                    </div>
-                    <div class="loading-step" data-step="3">
-                      <span class="step-dot" aria-hidden="true"></span>
-                      <span>3. Rendering Visuals</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-          <!-- Active Diagram Canvas & Artifacts -->
-          <section id="resultsSection" class="raised-panel results-panel hidden">
-            <div id="resultsLoadingOverlay" class="results-loading-overlay hidden" aria-hidden="true">
-              <div class="results-overlay-pill">
-                <span class="spinner" aria-hidden="true"></span>
-                <span id="resultsOverlayText">Updating diagram...</span>
-              </div>
-            </div>
-
-            <div class="results-header">
-              <div class="results-title-block">
-                <div class="results-meta-row">
-                  <!-- Compact inline version switcher -->
-                  <div id="lineageBar" class="inline-version-bar hidden">
-                    <button id="lineagePrevBtn" class="rail-circle-btn rail-circle-sm" type="button" aria-label="Previous version">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
-                    </button>
-                    <div id="lineageChips" class="lineage-chips"></div>
-                    <button id="lineageNextBtn" class="rail-circle-btn rail-circle-sm" type="button" aria-label="Next version">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5" /></svg>
-                    </button>
-                  </div>
-                  <span class="type-caption" id="resultMeta">Output bundle</span>
-                </div>
-                <h2 class="type-heading-sm" id="resultTitle">Diagram output</h2>
-              </div>
-
-              <div class="results-actions">
-                <button id="refineThisBtn" class="btn btn-secondary btn-compact hidden" type="button">Reply to this version</button>
-                <button id="regenerateBtn" class="btn btn-secondary btn-compact" type="button" title="Try a fresh variant for this request and compare differences">↻ Regenerate</button>
-                <details id="exportDropdown" class="export-dropdown">
-                  <summary class="btn btn-primary btn-compact export-summary">
-                    <span>Export</span>
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
-                  </summary>
-                  <div class="export-popover">
-                    <div class="export-popover-label">Download formats</div>
-                    <div class="download-bar" id="downloadBar"></div>
-                  </div>
-                </details>
-              </div>
-            </div>
-
-            <!-- Hidden legacy memory trail nodes kept for compatibility -->
-            <details id="memoryTrailBox" class="memory-trail hidden">
-              <summary id="memoryTrailSummary">Prompt memory trail</summary>
-              <ol id="memoryTrailList" class="memory-trail-list"></ol>
-            </details>
-
-            <!-- Compact Diff Banner -->
-            <div id="diffSummaryCard" class="diff-summary-card hidden">
-              <div class="diff-summary-head">
-                <div class="diff-summary-title">
-                  <span id="diffVersionPair" class="pill pill-ink">v1 &rarr; v2</span>
-                  <span id="diffHeadline" class="diff-headline"></span>
-                </div>
-                <button id="jumpCompareBtn" class="btn btn-secondary btn-compact" type="button">Compare side-by-side</button>
-              </div>
-              <div id="diffBadgesList" class="diff-badges-list"></div>
-            </div>
-
-            <!-- AI Design Reasoning Banner -->
-            <div id="reasoningCard" class="reasoning-card hidden"></div>
-
-            <div id="warningsBanner" class="warning-banner hidden"></div>
-
-            <!-- Output View Tabs -->
-            <div class="tabs-bar">
-              <div class="tabs" role="tablist">
-                <button class="tab active" data-tab="html" type="button">Diagram</button>
-                <button class="tab" data-tab="overview" type="button">Overview</button>
-                <button class="tab" data-tab="compare" type="button">Compare</button>
-                <button class="tab" data-tab="png" type="button">PNG</button>
-                <button class="tab" data-tab="svg" type="button">SVG</button>
-                <button class="tab" data-tab="md" type="button">Docs (.md)</button>
-                <button class="tab" data-tab="json" type="button">Spec JSON</button>
-              </div>
-              <div class="tab-actions">
-                <button id="previewThemeToggleBtn" class="btn btn-secondary btn-compact" type="button">Theme: Light</button>
-                <a id="openFullscreenLink" class="btn btn-secondary btn-compact" href="#" target="_blank" rel="noopener">Fullscreen</a>
-              </div>
-            </div>
-
-            <div class="tab-pane active" id="tab-html">
-              <div class="iframe-wrap">
-                <iframe id="htmlPreviewFrame" title="Diagram HTML Preview"></iframe>
-              </div>
-            </div>
-
-            <div class="tab-pane" id="tab-overview">
-              <div id="overviewContent" class="overview"></div>
-            </div>
-
-            <div class="tab-pane" id="tab-png">
-              <div class="dual-grid">
-                <div class="preview-box">
-                  <div class="preview-label">diagram.png (Light) — click to zoom</div>
-                  <img id="pngLightImg" alt="Light PNG Preview" />
-                </div>
-                <div class="preview-box">
-                  <div class="preview-label">diagram-dark.png (Dark) — click to zoom</div>
-                  <img id="pngDarkImg" alt="Dark PNG Preview" />
-                </div>
-              </div>
-            </div>
-
-            <div class="tab-pane" id="tab-svg">
-              <div class="pane-toolbar">
-                <button id="copySvgLightBtn" class="btn btn-secondary btn-compact" type="button">Copy light SVG</button>
-                <button id="copySvgDarkBtn" class="btn btn-secondary btn-compact" type="button">Copy dark SVG</button>
-              </div>
-              <div class="dual-grid">
-                <div class="preview-box">
-                  <div class="preview-label">diagram.svg (Light)</div>
-                  <div id="svgLightContainer" class="svg-container"></div>
-                </div>
-                <div class="preview-box">
-                  <div class="preview-label">diagram-dark.svg (Dark)</div>
-                  <div id="svgDarkContainer" class="svg-container"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="tab-pane" id="tab-compare">
-              <div id="compareEmptyNote" class="empty-note hidden">
-                Send a follow-up message below (or click Regenerate) to create v2 and compare versions side-by-side.
-              </div>
-              <div id="compareContent" class="hidden">
-                <div class="compare-toolbar">
-                  <div class="compare-selectors">
-                    <div class="compare-select-group">
-                      <label for="compareBaseSelect">Before</label>
-                      <select id="compareBaseSelect"></select>
-                    </div>
-                    <span class="compare-arrow" aria-hidden="true">&rarr;</span>
-                    <div class="compare-select-group">
-                      <label for="compareTargetSelect">After</label>
-                      <select id="compareTargetSelect"></select>
-                    </div>
-                  </div>
-                  <button id="closeCompareBtn" class="btn btn-secondary btn-compact" type="button">Single view</button>
-                  <div class="segmented segmented-2 compare-theme-seg" role="group" aria-label="Compare theme">
-                    <button type="button" class="seg-btn compare-theme-btn active" data-theme="light">Light</button>
-                    <button type="button" class="seg-btn compare-theme-btn" data-theme="dark">Dark</button>
-                  </div>
-                </div>
-
-                <div class="compare-legend">
-                  <span><mark class="diff-add">added / new</mark></span>
-                  <span><mark class="diff-del">removed / replaced</mark></span>
-                  <span><b>bold</b> = value changed</span>
-                </div>
-                <div class="compare-grid">
-                  <div class="compare-card">
-                    <div class="compare-card-head">
-                      <span class="pill" id="compareBaseBadge">v1</span>
-                      <span class="compare-card-title" id="compareBaseTitle">Before</span>
-                    </div>
-                    <div class="compare-card-prompt" id="compareBasePrompt"></div>
-                    <a id="compareBaseLink" href="#" title="Click to zoom diagram">
-                      <img id="compareBaseImg" alt="Before diagram version" />
-                    </a>
-                    <div id="compareBaseExplain" class="compare-explain"></div>
-                  </div>
-
-                  <div class="compare-card">
-                    <div class="compare-card-head">
-                      <span class="pill pill-ink" id="compareTargetBadge">v2</span>
-                      <span class="compare-card-title" id="compareTargetTitle">After</span>
-                    </div>
-                    <div class="compare-card-prompt" id="compareTargetPrompt"></div>
-                    <a id="compareTargetLink" href="#" title="Click to zoom diagram">
-                      <img id="compareTargetImg" alt="After diagram version" />
-                    </a>
-                    <div id="compareTargetExplain" class="compare-explain"></div>
-                  </div>
-                </div>
-
-                <div id="compareDiffDetail" class="diff-summary-card compare-diff-detail hidden"></div>
-              </div>
-            </div>
-
-            <div class="tab-pane" id="tab-md">
-              <div class="pane-toolbar">
-                <button id="toggleMdModeBtn" class="btn btn-secondary btn-compact" type="button">View raw .md</button>
-                <button id="copyMdBtn" class="btn btn-secondary btn-compact" type="button">Copy Markdown</button>
-              </div>
-              <div id="mdRenderedView" class="md-rendered"></div>
-              <pre id="mdRawView" class="md-raw hidden"></pre>
-            </div>
-
-            <div class="tab-pane" id="tab-json">
-              <div class="pane-toolbar">
-                <button id="rerenderBtn" class="btn btn-primary btn-compact" type="button">Re-render all formats (no LLM)</button>
-                <button id="copySpecBtn" class="btn btn-secondary btn-compact" type="button">Copy JSON</button>
-              </div>
-              <textarea id="specJsonEditor" class="json-editor" rows="18" spellcheck="false"></textarea>
-            </div>
-          </section>
-          </div><!-- /#chatScrollViewport -->
-
-          <!-- DOCKED BOTTOM CHAT COMPOSER (outside scroll viewport so outer page never scrolls) -->
-          <div id="chatComposerDock" class="chat-composer-dock">
-            <div id="generateStatus" class="status-msg chat-status hidden"></div>
-
-            <!-- Context & Quick Prompt Chips above Chat Input -->
-            <div class="chat-context-row">
-              <div id="refineBanner" class="chat-reply-pill hidden">
-                <span class="pill pill-ink" id="refineVersionBadge">v1</span>
-                <span id="refineBannerText" class="chat-reply-text">Continuing current diagram</span>
-                <button id="newDiagramBtn" class="chat-reply-clear" type="button" title="Start a brand-new diagram">× New chat</button>
-              </div>
-
-              <div class="examples-row hidden" id="freshExamplesRow">
-                <button class="chip" type="button" data-example="saas">SaaS Web Stack</button>
-                <button class="chip" type="button" data-example="aws">AWS Microservices</button>
-                <button class="chip" type="button" data-example="rag">AI RAG Pipeline</button>
-              </div>
-
-              <div class="examples-row hidden" id="refineExamplesRow">
-                <button class="chip" type="button" data-refine-example="Add a Redis cache layer in front of the primary database with a dashed cache read/write connection.">+ Add Redis cache</button>
-                <button class="chip" type="button" data-refine-example="Add Prometheus metrics and OpenTelemetry observability monitoring connected to the backend services.">+ Add observability</button>
-                <button class="chip" type="button" data-refine-example="Organize cloud services into separate Public Subnet (gateway/load balancer) and Private Subnet (compute &amp; database) groups.">+ Split subnets</button>
-              </div>
-            </div>
-
-            <!-- Chat Input Box -->
-            <div id="refDropzone" class="chat-input-box">
-              <input id="refImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
-              <div id="refImagesPreview" class="ref-preview-grid hidden"></div>
-
-              <textarea
-                id="promptInput"
-                rows="1"
-                placeholder="Message Horus — describe your architecture or ask for changes (Enter to send, Shift+Enter for new line)..."
-              ></textarea>
-
-              <div class="chat-input-toolbar">
-                <div class="chat-tools-left">
-                  <button id="browseRefBtn" class="chat-tool-btn" type="button" title="Attach or drop reference images (⌘V)">
-                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
-                      <circle cx="7" cy="8" r="1.4" />
-                      <path d="M17.5 13l-3.8-3.8a1.2 1.2 0 0 0-1.7 0L5.5 16" />
+          <!-- PAGE 1: CHAT WORKSPACE -->
+          <div id="chatWorkspaceView" class="chat-workspace-view">
+            <div id="chatScrollViewport" class="chat-scroll-viewport">
+              <!-- Welcome Empty State (shown on New Chat) -->
+              <div id="welcomeHero" class="welcome-hero">
+                <div class="welcome-badge">
+                  <span class="brand-glyph" aria-hidden="true">
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M3 8.5C6.8 5.2 13.8 4.8 20.5 7.2" />
+                      <path d="M3.5 12C6.2 9.2 10 8.5 13.5 9.2C16.8 9.9 19 11.2 21 12C18.5 14 15.2 15.2 11.5 15.2C8 15.2 5.4 14 3.5 12Z" />
+                      <circle cx="11.5" cy="12" r="2.1" fill="currentColor" stroke="none" />
+                      <path d="M11.5 15.2V20.5" />
+                      <path d="M14.8 14.8C16.2 16.4 17 18.8 15.6 20.2C14.6 21.1 13.2 20.6 13.4 19.4" />
                     </svg>
-                    <span>Image</span>
+                  </span>
+                </div>
+                <h1 class="welcome-title">What system architecture shall we build?</h1>
+                <p class="welcome-sub">Pick a model below and chat right away — no API key setup needed. Paste a screenshot or try a starter:</p>
+                <div class="welcome-starters">
+                  <button class="starter-card" type="button" data-example="saas">
+                    <span class="starter-card-title">SaaS Web Stack</span>
+                    <span class="starter-card-desc">Next.js on Vercel, Hono API on Workers, Neon Postgres &amp; Upstash Redis</span>
                   </button>
-                  <button id="clearRefBtn" class="chat-tool-btn hidden" type="button">Clear images</button>
+                  <button class="starter-card" type="button" data-example="aws">
+                    <span class="starter-card-title">AWS Microservices</span>
+                    <span class="starter-card-desc">CloudFront + WAF, public/private VPC subnets, ECS Fargate, SQS &amp; RDS</span>
+                  </button>
+                  <button class="starter-card" type="button" data-example="rag">
+                    <span class="starter-card-title">AI RAG Pipeline</span>
+                    <span class="starter-card-desc">Kong Gateway, FastAPI orchestrator, multi-LLM gateway, Qdrant &amp; Kafka</span>
+                  </button>
+                </div>
+              </div>
 
-                  <!-- Popover for optional settings (Language, Title override, Legend, Edited Spec) -->
-                  <div class="chat-opts-wrap">
-                    <button id="composerOptsBtn" class="chat-tool-btn" type="button" aria-expanded="false" title="Language, title &amp; canvas options">
-                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h14M3 14h14"/><circle cx="7" cy="6" r="2" fill="currentColor"/><circle cx="13" cy="14" r="2" fill="currentColor"/></svg>
-                      <span id="composerOptsLabel">Options · EN</span>
+              <!-- Conversation Messages Thread (v1 -> v2 -> v3 chat bubbles) -->
+              <div id="chatThread" class="chat-thread hidden" aria-label="Conversation history"></div>
+
+              <!-- Live In-Flight Chat Turn (User message + AI thinking bubble inside scrollable feed) -->
+              <div id="pendingTurn" class="pending-turn hidden">
+                <div id="pendingUserRow" class="chat-row chat-row-user hidden">
+                  <div id="pendingUserBubble" class="chat-bubble chat-bubble-user chat-user-text"></div>
+                </div>
+                <div class="chat-row chat-row-ai">
+                  <div class="chat-ai-avatar" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5C6.8 5.2 13.8 4.8 20.5 7.2"/><path d="M3.5 12C6.2 9.2 10 8.5 13.5 9.2C16.8 9.9 19 11.2 21 12C18.5 14 15.2 15.2 11.5 15.2C8 15.2 5.4 14 3.5 12Z"/><circle cx="11.5" cy="12" r="2.1" fill="currentColor" stroke="none"/><path d="M11.5 15.2V20.5"/><path d="M14.8 14.8C16.2 16.4 17 18.8 15.6 20.2"/></svg>
+                  </div>
+                  <div id="loadingPanel" class="loading-panel chat-loading-bubble hidden" role="status" aria-live="polite">
+                    <div class="loading-progress-track" aria-hidden="true">
+                      <div class="loading-progress-bar"></div>
+                    </div>
+                    <div class="loading-head">
+                      <div class="loading-title-wrap">
+                        <span class="spinner" aria-hidden="true"></span>
+                        <div>
+                          <div id="loadingTitle" class="loading-title">Sketching architecture...</div>
+                          <div id="loadingSubtitle" class="type-caption">Waiting for model response</div>
+                        </div>
+                      </div>
+                      <div class="loading-head-right">
+                        <span id="loadingTimer" class="pill pill-ink loading-timer">0.0s</span>
+                        <button id="cancelGenerateBtn" class="btn btn-secondary btn-compact" type="button">Cancel</button>
+                      </div>
+                    </div>
+                    <div id="loadingSteps" class="loading-steps">
+                      <div class="loading-step" data-step="1">
+                        <span class="step-dot" aria-hidden="true"></span>
+                        <span>1. Architecting</span>
+                      </div>
+                      <div class="loading-step" data-step="2">
+                        <span class="step-dot" aria-hidden="true"></span>
+                        <span>2. Icons &amp; Layout</span>
+                      </div>
+                      <div class="loading-step" data-step="3">
+                        <span class="step-dot" aria-hidden="true"></span>
+                        <span>3. Rendering Visuals</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Active Diagram Canvas & Artifacts -->
+              <section id="resultsSection" class="raised-panel results-panel hidden">
+                <div id="resultsLoadingOverlay" class="results-loading-overlay hidden" aria-hidden="true">
+                  <div class="results-overlay-pill">
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span id="resultsOverlayText">Updating diagram...</span>
+                  </div>
+                </div>
+
+                <div class="results-header">
+                  <div class="results-title-block">
+                    <div class="results-meta-row">
+                      <div id="lineageBar" class="inline-version-bar hidden">
+                        <button id="lineagePrevBtn" class="rail-circle-btn rail-circle-sm" type="button" aria-label="Previous version">
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5" /></svg>
+                        </button>
+                        <div id="lineageChips" class="lineage-chips"></div>
+                        <button id="lineageNextBtn" class="rail-circle-btn rail-circle-sm" type="button" aria-label="Next version">
+                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5" /></svg>
+                        </button>
+                      </div>
+                      <span class="type-caption" id="resultMeta">Output bundle</span>
+                    </div>
+                    <h2 class="type-heading-sm" id="resultTitle">Diagram output</h2>
+                  </div>
+
+                  <div class="results-actions">
+                    <button id="refineThisBtn" class="btn btn-secondary btn-compact hidden" type="button">Reply to this version</button>
+                    <button id="regenerateBtn" class="icon-pill-btn" type="button" title="Regenerate as new version" aria-label="Regenerate as new version">
+                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.3"/><path d="M16.5 3.8v3.4h-3.4"/></svg>
                     </button>
-                    <div id="composerOptsPopover" class="chat-opts-popover hidden">
-                      <div class="field">
-                        <label for="langSelect">Diagram &amp; explanation language</label>
-                        <select id="langSelect">
-                          <option value="en">English (en)</option>
-                          <option value="id">Indonesian (id)</option>
-                          <option value="ja">Japanese (ja)</option>
-                        </select>
+                    <details id="exportDropdown" class="export-dropdown">
+                      <summary class="btn btn-primary btn-compact export-summary">
+                        <span>Export</span>
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+                      </summary>
+                      <div class="export-popover">
+                        <div class="export-popover-label">Download formats</div>
+                        <div class="download-bar" id="downloadBar"></div>
                       </div>
-                      <div class="field">
-                        <label for="titleInput">Custom title (optional)</label>
-                        <input id="titleInput" type="text" placeholder="Auto-generated by AI" />
-                      </div>
-                      <label class="checkbox-row">
-                        <input id="legendChk" type="checkbox" checked />
-                        <span>Include in-canvas legend</span>
-                      </label>
-                      <label class="checkbox-row" id="editedSpecOptRow">
-                        <input id="useEditedSpecChk" type="checkbox" />
-                        <span>Use edited Spec JSON tab as base</span>
-                      </label>
+                    </details>
+                  </div>
+                </div>
+
+                <!-- Hidden legacy memory trail nodes kept for compatibility -->
+                <details id="memoryTrailBox" class="memory-trail hidden">
+                  <summary id="memoryTrailSummary">Prompt memory trail</summary>
+                  <ol id="memoryTrailList" class="memory-trail-list"></ol>
+                </details>
+
+                <!-- Compact Diff Banner -->
+                <div id="diffSummaryCard" class="diff-summary-card hidden">
+                  <div class="diff-summary-head">
+                    <div class="diff-summary-title">
+                      <span id="diffVersionPair" class="pill pill-ink">v1 &rarr; v2</span>
+                      <span id="diffHeadline" class="diff-headline"></span>
+                    </div>
+                    <button id="jumpCompareBtn" class="btn btn-secondary btn-compact" type="button">Compare side-by-side</button>
+                  </div>
+                  <div id="diffBadgesList" class="diff-badges-list"></div>
+                </div>
+
+                <!-- AI Design Reasoning Banner -->
+                <div id="reasoningCard" class="reasoning-card hidden"></div>
+
+                <div id="warningsBanner" class="warning-banner hidden"></div>
+
+                <!-- Output View Tabs -->
+                <div class="tabs-bar">
+                  <div class="tabs" role="tablist">
+                    <button class="tab active" data-tab="html" type="button">Diagram</button>
+                    <button class="tab" data-tab="overview" type="button">Overview</button>
+                    <button class="tab" data-tab="compare" type="button">Compare</button>
+                    <button class="tab" data-tab="png" type="button">PNG</button>
+                    <button class="tab" data-tab="svg" type="button">SVG</button>
+                    <button class="tab" data-tab="md" type="button">Docs (.md)</button>
+                    <button class="tab" data-tab="json" type="button">Spec JSON</button>
+                  </div>
+                  <div class="tab-actions">
+                    <button id="previewThemeToggleBtn" class="icon-pill-btn" type="button" title="Switch diagram theme (Light / Dark)" aria-label="Switch diagram theme">
+                      <svg class="icon-sun" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg>
+                    </button>
+                    <a id="openFullscreenLink" class="icon-pill-btn" href="#" target="_blank" rel="noopener" title="Open fullscreen" aria-label="Open fullscreen">
+                      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 3.5h4v4M7.5 16.5h-4v-4M16.5 3.5l-5 5M3.5 16.5l5-5"/></svg>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="tab-pane active" id="tab-html">
+                  <div class="iframe-wrap">
+                    <iframe id="htmlPreviewFrame" title="Diagram HTML Preview"></iframe>
+                  </div>
+                </div>
+
+                <div class="tab-pane" id="tab-overview">
+                  <div id="overviewContent" class="overview"></div>
+                </div>
+
+                <div class="tab-pane" id="tab-png">
+                  <div class="dual-grid">
+                    <div class="preview-box">
+                      <div class="preview-label">diagram.png (Light) — click to zoom</div>
+                      <img id="pngLightImg" alt="Light PNG Preview" />
+                    </div>
+                    <div class="preview-box">
+                      <div class="preview-label">diagram-dark.png (Dark) — click to zoom</div>
+                      <img id="pngDarkImg" alt="Dark PNG Preview" />
                     </div>
                   </div>
                 </div>
 
-                <div class="chat-tools-right">
-                  <button id="composerModelBtn" class="chat-model-pill" type="button" title="Click to change LLM model or API settings">
-                    <span class="model-dot" aria-hidden="true"></span>
-                    <span id="composerModelName">Model</span>
-                  </button>
-                  <button id="generateBtn" class="btn btn-primary chat-send-btn" type="button" aria-label="Send message">
-                    <span id="generateBtnLabel">Send</span>
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4 7.5l4-4 4 4"/></svg>
-                  </button>
+                <div class="tab-pane" id="tab-svg">
+                  <div class="pane-toolbar">
+                    <button id="copySvgLightBtn" class="btn btn-secondary btn-compact" type="button">Copy light SVG</button>
+                    <button id="copySvgDarkBtn" class="btn btn-secondary btn-compact" type="button">Copy dark SVG</button>
+                  </div>
+                  <div class="dual-grid">
+                    <div class="preview-box">
+                      <div class="preview-label">diagram.svg (Light)</div>
+                      <div id="svgLightContainer" class="svg-container"></div>
+                    </div>
+                    <div class="preview-box">
+                      <div class="preview-label">diagram-dark.svg (Dark)</div>
+                      <div id="svgDarkContainer" class="svg-container"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="tab-pane" id="tab-compare">
+                  <div id="compareEmptyNote" class="empty-note hidden">
+                    Send a follow-up message below (or click Regenerate) to create v2 and compare versions side-by-side.
+                  </div>
+                  <div id="compareContent" class="hidden">
+                    <div class="compare-toolbar">
+                      <div class="compare-selectors">
+                        <div class="compare-select-group">
+                          <label for="compareBaseSelect">Before</label>
+                          <select id="compareBaseSelect"></select>
+                        </div>
+                        <span class="compare-arrow" aria-hidden="true">&rarr;</span>
+                        <div class="compare-select-group">
+                          <label for="compareTargetSelect">After</label>
+                          <select id="compareTargetSelect"></select>
+                        </div>
+                      </div>
+                      <button id="closeCompareBtn" class="btn btn-secondary btn-compact" type="button">Single view</button>
+                      <div class="segmented segmented-2 compare-theme-seg" role="group" aria-label="Compare theme">
+                        <button type="button" class="seg-btn compare-theme-btn active" data-theme="light">Light</button>
+                        <button type="button" class="seg-btn compare-theme-btn" data-theme="dark">Dark</button>
+                      </div>
+                    </div>
+
+                    <div class="compare-legend">
+                      <span><mark class="diff-add">added / new</mark></span>
+                      <span><mark class="diff-del">removed / replaced</mark></span>
+                      <span><b>bold</b> = value changed</span>
+                    </div>
+                    <div class="compare-grid">
+                      <div class="compare-card">
+                        <div class="compare-card-head">
+                          <span class="pill" id="compareBaseBadge">v1</span>
+                          <span class="compare-card-title" id="compareBaseTitle">Before</span>
+                        </div>
+                        <div class="compare-card-prompt" id="compareBasePrompt"></div>
+                        <a id="compareBaseLink" href="#" title="Click to zoom diagram">
+                          <img id="compareBaseImg" alt="Before diagram version" />
+                        </a>
+                        <div id="compareBaseExplain" class="compare-explain"></div>
+                      </div>
+
+                      <div class="compare-card">
+                        <div class="compare-card-head">
+                          <span class="pill pill-ink" id="compareTargetBadge">v2</span>
+                          <span class="compare-card-title" id="compareTargetTitle">After</span>
+                        </div>
+                        <div class="compare-card-prompt" id="compareTargetPrompt"></div>
+                        <a id="compareTargetLink" href="#" title="Click to zoom diagram">
+                          <img id="compareTargetImg" alt="After diagram version" />
+                        </a>
+                        <div id="compareTargetExplain" class="compare-explain"></div>
+                      </div>
+                    </div>
+
+                    <div id="compareDiffDetail" class="diff-summary-card compare-diff-detail hidden"></div>
+                  </div>
+                </div>
+
+                <div class="tab-pane" id="tab-md">
+                  <div class="pane-toolbar">
+                    <button id="toggleMdModeBtn" class="btn btn-secondary btn-compact" type="button">View raw .md</button>
+                    <button id="copyMdBtn" class="btn btn-secondary btn-compact" type="button">Copy Markdown</button>
+                  </div>
+                  <div id="mdRenderedView" class="md-rendered"></div>
+                  <pre id="mdRawView" class="md-raw hidden"></pre>
+                </div>
+
+                <div class="tab-pane" id="tab-json">
+                  <div class="pane-toolbar">
+                    <button id="rerenderBtn" class="btn btn-primary btn-compact" type="button">Re-render all formats (no LLM)</button>
+                    <button id="copySpecBtn" class="btn btn-secondary btn-compact" type="button">Copy JSON</button>
+                  </div>
+                  <textarea id="specJsonEditor" class="json-editor" rows="18" spellcheck="false"></textarea>
+                </div>
+              </section>
+            </div><!-- /#chatScrollViewport -->
+
+            <!-- DOCKED BOTTOM CHAT COMPOSER WITH DIRECT MODEL PICKER -->
+            <div id="chatComposerDock" class="chat-composer-dock">
+              <div id="generateStatus" class="status-msg chat-status hidden"></div>
+
+              <!-- Context & Quick Prompt Chips above Chat Input -->
+              <div class="chat-context-row">
+                <div id="refineBanner" class="chat-reply-pill hidden">
+                  <span class="pill pill-ink" id="refineVersionBadge">v1</span>
+                  <span id="refineBannerText" class="chat-reply-text">Continuing current diagram</span>
+                  <button id="newDiagramBtn" class="chat-reply-clear" type="button" title="Start a brand-new diagram">× New chat</button>
+                </div>
+
+                <div class="examples-row hidden" id="freshExamplesRow">
+                  <button class="chip" type="button" data-example="saas">SaaS Web Stack</button>
+                  <button class="chip" type="button" data-example="aws">AWS Microservices</button>
+                  <button class="chip" type="button" data-example="rag">AI RAG Pipeline</button>
+                </div>
+
+                <div class="examples-row hidden" id="refineExamplesRow">
+                  <button class="chip" type="button" data-refine-example="Add a Redis cache layer in front of the primary database with a dashed cache read/write connection.">+ Add Redis cache</button>
+                  <button class="chip" type="button" data-refine-example="Add Prometheus metrics and OpenTelemetry observability monitoring connected to the backend services.">+ Add observability</button>
+                  <button class="chip" type="button" data-refine-example="Organize cloud services into separate Public Subnet (gateway/load balancer) and Private Subnet (compute &amp; database) groups.">+ Split subnets</button>
+                </div>
+              </div>
+
+              <!-- Chat Input Box -->
+              <div id="refDropzone" class="chat-input-box">
+                <input id="refImageInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+                <div id="refImagesPreview" class="ref-preview-grid hidden"></div>
+
+                <textarea
+                  id="promptInput"
+                  rows="1"
+                  placeholder="Message Horus — describe your architecture or ask for changes (Enter to send, Shift+Enter for new line)..."
+                ></textarea>
+
+                <div class="chat-input-toolbar">
+                  <div class="chat-tools-left">
+                    <button id="browseRefBtn" class="chat-tool-btn chat-tool-icon-only" type="button" title="Attach image (⌘V or drag &amp; drop)" aria-label="Attach image">
+                      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+                        <circle cx="7" cy="8" r="1.4" />
+                        <path d="M17.5 13l-3.8-3.8a1.2 1.2 0 0 0-1.7 0L5.5 16" />
+                      </svg>
+                    </button>
+                    <button id="clearRefBtn" class="chat-tool-btn hidden" type="button">Clear</button>
+
+                    <!-- Popover for optional settings (Language, Title override, Legend, Edited Spec) -->
+                    <div class="chat-opts-wrap">
+                      <button id="composerOptsBtn" class="chat-tool-btn" type="button" aria-expanded="false" title="Language, title &amp; canvas options">
+                        <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h14M3 14h14"/><circle cx="7" cy="6" r="2" fill="currentColor"/><circle cx="13" cy="14" r="2" fill="currentColor"/></svg>
+                        <span id="composerOptsLabel">Options · EN</span>
+                      </button>
+                      <div id="composerOptsPopover" class="chat-opts-popover hidden">
+                        <div class="field">
+                          <label for="langSelect">Diagram &amp; explanation language</label>
+                          <select id="langSelect">
+                            <option value="en">English (en)</option>
+                            <option value="id">Indonesian (id)</option>
+                            <option value="ja">Japanese (ja)</option>
+                          </select>
+                        </div>
+                        <div class="field">
+                          <label for="titleInput">Custom title (optional)</label>
+                          <input id="titleInput" type="text" placeholder="Auto-generated by AI" />
+                        </div>
+                        <label class="checkbox-row">
+                          <input id="legendChk" type="checkbox" checked />
+                          <span>Include in-canvas legend</span>
+                        </label>
+                        <label class="checkbox-row" id="editedSpecOptRow">
+                          <input id="useEditedSpecChk" type="checkbox" />
+                          <span>Use edited Spec JSON tab as base</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="chat-tools-right">
+                    <!-- Custom Model Picker Dropdown right inside Chat Form -->
+                    <div class="chat-model-wrap" id="chatModelWrap">
+                      <button id="chatModelBtn" class="chat-model-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch AI model">
+                        <span class="model-dot" aria-hidden="true"></span>
+                        <span id="chatModelLabel" class="chat-model-label">gpt-6.2-sol</span>
+                        <svg class="chat-model-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                      </button>
+                      <div id="chatModelMenu" class="chat-model-menu hidden" role="listbox" aria-label="Select AI model">
+                        <div class="chat-model-menu-head">
+                          <span>Select model</span>
+                          <button type="button" id="chatModelConfigLink" class="chat-model-cfg-link">AI Config &rarr;</button>
+                        </div>
+                        <div id="chatModelList" class="chat-model-list"></div>
+                      </div>
+                    </div>
+
+                    <button id="generateBtn" class="btn btn-primary chat-send-circle" type="button" title="Send message (Enter)" aria-label="Send message">
+                      <span id="generateBtnLabel" class="sr-only">Send</span>
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4 7.5l4-4 4 4"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- PAGE 2: DEDICATED AI CONFIG PAGE -->
+          <div id="configPageView" class="config-page-view hidden">
+            <div id="providerSection" class="config-page-inner">
+              <div class="raised-panel config-hero-panel">
+                <div class="config-hero-top">
+                  <div class="config-hero-title-group">
+                    <button id="backToChatBtn" class="icon-pill-btn" type="button" title="Back to chat" aria-label="Back to chat">
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8h-9M7 4.5L3.5 8 7 11.5"/></svg>
+                    </button>
+                    <div>
+                      <h1 class="config-page-title">AI Configuration</h1>
+                      <p class="type-caption">All built-in models in the chat bar work immediately using the server <code>.env</code> gateway. Customize endpoint, keys, or parameters below only when needed.</p>
+                    </div>
+                  </div>
+                  <div class="config-hero-actions">
+                    <span id="formatPill" class="pill">OpenAI</span>
+                    <button id="testLlmBtn" class="btn btn-secondary btn-compact" type="button">Test connection</button>
+                    <button id="resetEnvBtn" class="btn btn-secondary btn-compact" type="button" title="Reset form to .env defaults">Load .env</button>
+                    <button id="saveProfileBtn" class="btn btn-primary btn-compact" type="button">Save profile</button>
+                  </div>
+                </div>
+                <div id="testResultBox" class="status-msg hidden"></div>
+              </div>
+
+              <div class="config-page-grid">
+                <!-- Left Card: Endpoint, Auth & Model -->
+                <div class="raised-panel">
+                  <div class="panel-head">
+                    <h2 class="panel-title">Provider &amp; credentials</h2>
+                  </div>
+
+                  <div class="field">
+                    <label for="presetSelect">Quick preset</label>
+                    <select id="presetSelect">
+                      <option value="custom_openai">Custom OpenAI-Compatible</option>
+                      <option value="openai">OpenAI Official</option>
+                      <option value="openrouter">OpenRouter (OpenAI Format)</option>
+                      <option value="ollama">Ollama Local (OpenAI Format)</option>
+                      <option value="anthropic">Anthropic Official</option>
+                      <option value="custom_anthropic">Custom Anthropic-Compatible</option>
+                    </select>
+                  </div>
+
+                  <div class="field">
+                    <label>Wire format</label>
+                    <div class="segmented segmented-2" role="group" aria-label="Provider Format">
+                      <button type="button" class="seg-btn active" data-format="openai">OpenAI</button>
+                      <button type="button" class="seg-btn" data-format="anthropic">Anthropic</button>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="baseUrlInput">Base URL</label>
+                    <input id="baseUrlInput" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" />
+                    <div class="hint" id="endpointHint">POST .../chat/completions (Bearer token)</div>
+                  </div>
+
+                  <div class="field">
+                    <label for="apiKeyInput">API key (optional override)</label>
+                    <div class="input-row">
+                      <input id="apiKeyInput" type="password" placeholder="Leave empty to use server .env key" autocomplete="off" />
+                      <button id="toggleKeyBtn" class="icon-pill-btn" type="button" title="Show / hide API key" aria-label="Show API key">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10s3.2-5.5 8-5.5S18 10 18 10s-3.2 5.5-8 5.5S2 10 2 10Z"/><circle cx="10" cy="10" r="2.2"/></svg>
+                      </button>
+                    </div>
+                    <label class="checkbox-row">
+                      <input id="useServerKeyChk" type="checkbox" checked />
+                      <span>Use server <code>.env</code> key automatically <span id="serverKeyStatus"></span></span>
+                    </label>
+                  </div>
+
+                  <div class="field">
+                    <label for="modelInput">Default / custom model name</label>
+                    <input id="modelInput" type="text" placeholder="gpt-6.2-sol" autocomplete="off" />
+                    <div class="config-model-chips" id="configModelChips"></div>
+                  </div>
+                </div>
+
+                <!-- Right Card: Generation Parameters & Saved Profiles -->
+                <div class="raised-panel">
+                  <div class="panel-head">
+                    <h2 class="panel-title">Parameters &amp; saved profiles</h2>
+                  </div>
+
+                  <div class="grid-2">
+                    <div class="field">
+                      <label for="tempInput" class="label-with-tip">
+                        <span>Temperature</span>
+                        <span class="info-tip" tabindex="0" data-tip="Controls creativity vs. consistency. 0.0–0.2 gives clean, reliable diagrams; higher values (0.7–1.2) produce more varied layouts." aria-label="Temperature help">?</span>
+                      </label>
+                      <input id="tempInput" type="number" step="0.1" min="0" max="2" value="0.2" />
+                    </div>
+                    <div class="field">
+                      <label for="maxTokensInput" class="label-with-tip">
+                        <span>Max tokens</span>
+                        <span class="info-tip" tabindex="0" data-tip="Maximum length of the AI response. Keep at 8192+ so complex diagrams and full explanations are never cut off." aria-label="Max tokens help">?</span>
+                      </label>
+                      <input id="maxTokensInput" type="number" step="256" min="256" max="65536" value="8192" />
+                    </div>
+                  </div>
+
+                  <div class="field" id="anthropicVersionField">
+                    <label for="anthropicVersionInput" class="label-with-tip">
+                      <span>Anthropic version header</span>
+                      <span class="info-tip" tabindex="0" data-tip="Required API version string when using Anthropic wire format (default: 2023-06-01)." aria-label="Anthropic version help">?</span>
+                    </label>
+                    <input id="anthropicVersionInput" type="text" value="2023-06-01" />
+                  </div>
+
+                  <div class="field">
+                    <label for="extraHeadersInput" class="label-with-tip">
+                      <span>Extra headers (JSON object)</span>
+                      <span class="info-tip" tabindex="0" data-tip="Optional custom HTTP headers sent with each AI request, e.g. gateway routing tags, organization IDs, or proxy headers." aria-label="Extra headers help">?</span>
+                    </label>
+                    <textarea id="extraHeadersInput" rows="3" placeholder='{"X-Custom-Header": "value"}'></textarea>
+                  </div>
+
+                  <div class="profiles-block">
+                    <div class="subhead label-with-tip">
+                      <span>Saved profiles</span>
+                      <span class="info-tip" tabindex="0" data-tip="Store reusable endpoint + model presets locally in your browser (API keys are never saved) to switch providers in one click." aria-label="Saved profiles help">?</span>
+                    </div>
+                    <div id="profilesList" class="profiles-list"></div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -561,6 +636,6 @@
     <div class="lightbox-hint">Scroll or pinch to zoom · drag to move · double-click to toggle · Esc to close</div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>
